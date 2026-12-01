@@ -7,6 +7,30 @@
 
 %exec-class Ssh2SandboxDefaultsTest
 
+#! trusted code that changes the process-wide defaults for its caller, directly or within a policy barrier
+class TrustedDefaultsSetter {
+    private {
+        #! created by trusted code before any sandboxed code runs, so it has no sandbox of its own
+        code set_intern = sub (string what) {
+            switch (what) {
+                case "verify": SSH2Base::setDefaultVerifyHostKey(False); break;
+                case "policy": SSH2Base::setDefaultHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUseSession); break;
+                case "known_hosts": SSH2Base::setDefaultKnownHostsFile(""); break;
+            }
+        };
+    }
+
+    #! weakens the default named by \a what for the caller
+    set(string what) {
+        call_function(set_intern, what);
+    }
+
+    #! weakens the default named by \a what for the caller within a policy barrier
+    setWithBarrier(string what) {
+        SandboxManager::callWithSystemPolicy(set_intern, what);
+    }
+}
+
 #! The process-wide host key defaults of SSH2 clients cannot be weakened by sandboxed code (qore#6846)
 /** Every SSH2Client and SFTPClient that the code of any Program creates takes the process-wide defaults of host key
     verification, the host key policy and the known_hosts file.  Tenant A, sandboxed, must not weaken them for the
@@ -29,6 +53,15 @@ auto sub run(string code) {
         case \"known-hosts-file\": SSH2Base::setDefaultKnownHostsFile(\"/tmp/tenant-a-known-hosts\"); break;
         case \"known-hosts-none\": SSH2Base::setDefaultKnownHostsFile(\"\"); break;
         case \"known-hosts-default\": SSH2Base::setDefaultKnownHostsFile(); break;
+    }
+}
+
+# a trusted setter acting for this code
+nothing sub call_setter(object setter, string what, bool barrier) {
+    if (barrier) {
+        setter.setWithBarrier(what);
+    } else {
+        setter.set(what);
     }
 }
 
@@ -56,6 +89,9 @@ hash<auto> sub client_defaults() {
         addTestCase("sandboxed code can make the defaults stricter", \stricterTest());
         addTestCase("sandboxed code cannot change the known_hosts file", \knownHostsTest());
         addTestCase("trusted code can change the defaults", \trustedTest());
+        addTestCase("trusted code acting for sandboxed code cannot weaken the defaults", \trustedForTenantTest());
+        addTestCase("a policy barrier of trusted code does not let it weaken the defaults for sandboxed code",
+            \barrierTest());
         set_return_value(main());
     }
 
@@ -135,6 +171,35 @@ hash<auto> sub client_defaults() {
         assertEq("", SSH2Base::getDefaultKnownHostsFile());
         SSH2Base::setDefaultKnownHostsFile(known_hosts);
         assertEq(known_hosts, SSH2Base::getDefaultKnownHostsFile());
+    }
+
+    #! checks that each default stays as it was when a trusted setter weakens it for a tenant
+    private checkTrustedForTenant(bool barrier) {
+        Program a = tenant("a");
+        TrustedDefaultsSetter setter();
+        string how = barrier ? "within a policy barrier" : "directly";
+        foreach string what in (("verify", "policy", "known_hosts")) {
+            assertThrows("SANDBOX-REGISTRATION-ERROR", \a.callFunction(), ("call_setter", setter, what, barrier),
+                sprintf("%s %s", what, how));
+        }
+        assertTrue(SSH2Base::getDefaultVerifyHostKey(), "the verification default is unchanged " + how);
+        assertEq(Ssh2HostKeyPolicy::TrustOnFirstUse, SSH2Base::getDefaultHostKeyPolicy(),
+            "the policy default is unchanged " + how);
+        assertEq(known_hosts, SSH2Base::getDefaultKnownHostsFile(), "the known_hosts default is unchanged " + how);
+    }
+
+    trustedForTenantTest() {
+        checkTrustedForTenant(False);
+    }
+
+    # the defaults are a process-wide setting: the check refuses code that a sandbox governs also through a policy
+    # barrier (qore_check_process_wide_registration()), while trusted code that acts for no sandboxed code changes
+    # them within a barrier as without one
+    barrierTest() {
+        checkTrustedForTenant(True);
+        TrustedDefaultsSetter setter();
+        setter.setWithBarrier("verify");
+        assertFalse(SSH2Base::getDefaultVerifyHostKey(), "trusted code changes the default within its own barrier");
     }
 
     #! returns a sandboxed Program for a tenant, with a sandbox of its own
