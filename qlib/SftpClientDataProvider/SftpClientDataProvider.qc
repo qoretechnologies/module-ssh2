@@ -51,13 +51,13 @@ const HostKeyPolicyAllowedValues = (
         "value": SftpClientHostKeyPolicyOption::Reject,
     },
     <AllowedValueInfo>{
-        "display_name": "Trust On First Use",
+        "display_name": "Trust on first use",
         "short_desc": "Trust unknown host keys on first use and persist them",
         "desc": "Trust unknown host keys on first use and persist them to the configured known_hosts file",
         "value": SftpClientHostKeyPolicyOption::TrustOnFirstUse,
     },
     <AllowedValueInfo>{
-        "display_name": "Session Trust On First Use",
+        "display_name": "Session trust on first use",
         "short_desc": "Trust unknown host keys for the current connection only when needed",
         "desc": "Trust unknown host keys for the current connection only if no known_hosts file is configured",
         "value": SftpClientHostKeyPolicyOption::TrustOnFirstUseSession,
@@ -102,13 +102,13 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
                 "required": True,
             },
             "keyfile": <DataProviderOptionInfo>{
-                "display_name": "SSH Private Key",
+                "display_name": "SSH private key",
                 "short_desc": "A path to an SSH private key file in PEM format",
                 "type": AbstractDataProviderTypeMap."string",
                 "desc": "A path to an SSH private key file in PEM format to use for key-based authentication",
             },
             "known_hosts": <DataProviderOptionInfo>{
-                "display_name": "Known Hosts File",
+                "display_name": "Known hosts file",
                 "short_desc": "A path to an OpenSSH known_hosts file for host key verification",
                 "type": AbstractDataProviderTypeMap."string",
                 "desc": "A path to an OpenSSH known_hosts file for host key verification; environment variables "
@@ -116,7 +116,7 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
                     "configured; if not set, the ssh2 module default applies",
             },
             "host_key_policy": <DataProviderOptionInfo>{
-                "display_name": "Host Key Policy",
+                "display_name": "Host key policy",
                 "short_desc": "Policy for unknown host keys",
                 "type": AbstractDataProviderTypeMap."string",
                 "desc": "Policy for unknown host keys when host-key verification is enabled: `reject` rejects "
@@ -127,14 +127,14 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
                 "default_value": SftpClientHostKeyPolicyOption::TrustOnFirstUse,
             },
             "verify_host_key": <DataProviderOptionInfo>{
-                "display_name": "Verify Host Key",
+                "display_name": "Verify host key",
                 "short_desc": "Enable host key verification against the known_hosts file",
                 "type": AbstractDataProviderTypeMap."bool",
                 "desc": "Enable host key verification against the known_hosts file",
                 "default_value": True,
             },
             "use_agent": <DataProviderOptionInfo>{
-                "display_name": "Use SSH Agent",
+                "display_name": "Use SSH agent",
                 "short_desc": "Enable SSH agent authentication",
                 "type": AbstractDataProviderTypeMap."bool",
                 "desc": "Enable SSH agent authentication; when enabled, the client will attempt to authenticate "
@@ -142,7 +142,7 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
                 "default_value": True,
             },
             "keepalive_interval": <DataProviderOptionInfo>{
-                "display_name": "Keepalive Interval",
+                "display_name": "Keepalive interval",
                 "short_desc": "Keepalive interval in seconds",
                 "type": AbstractDataProviderTypeMap."int",
                 "desc": "Keepalive interval in seconds; 0 disables keepalive; default: 60",
@@ -204,7 +204,17 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
     }
 
     #! Returns an SFTP connection from constructor options
+    /** @throw PERMISSION-DENIED a \c keyfile or \c known_hosts path is given and the code that creates the object
+        is restricted from the file system
+    */
     static SFTPClient getSftpClientConnection(hash<auto> options) {
+        # the paths are the creator's: refused before the client is created or anything is read
+        if (options.keyfile.val()) {
+            sftp_check_creator_file_access("the 'keyfile' option");
+        }
+        if (options.known_hosts.val()) {
+            sftp_check_creator_file_access("the 'known_hosts' option");
+        }
         SFTPClient sftp(options.url);
         if (options.keyfile.val()) {
             sftp.setKeys(substitute_env_vars(options.keyfile));
@@ -266,6 +276,82 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
     #! Returns data provider static info
     private hash<DataProviderInfo> getStaticInfoImpl() {
         return ProviderInfo;
+    }
+}
+#! Refuses a local path that the calling code gives in a request if that code is restricted from the file system
+/** Library code runs with its own %Program's options, so the calling code is judged as by
+    @ref Qore::SandboxManager::isLentToRestricted() "SandboxManager::isLentToRestricted()": in a method of an object
+    that the host lent to restricted code, the code that the object was lent to counts, as the path is that code's
+    input.  A sandbox's file-system policy applies when the path is opened.
+
+    @param what a description of the path for the error message
+
+    @throw PERMISSION-DENIED the calling code is restricted from the \c FILESYSTEM functional domain
+*/
+sub sftp_check_caller_file_access(string what) {
+    if (SandboxManager::isLentToRestricted(DOM_FILESYSTEM)) {
+        throw "PERMISSION-DENIED", sprintf("%s cannot be used: the calling code is restricted from the FILESYSTEM "
+            "functional domain", what);
+    }
+}
+
+#! Refuses a local path given when an object is created if the creating code is restricted from the file system
+/** The creating code is judged as by @ref Qore::SandboxManager::isCallerRestricted()
+    "SandboxManager::isCallerRestricted()", so an object that a method of an object that the host lent creates with
+    the paths that the host gave keeps working.  A sandbox's file-system policy applies when the path is opened.
+
+    @param what a description of the path for the error message
+
+    @throw PERMISSION-DENIED the creating code is restricted from the \c FILESYSTEM functional domain
+*/
+sub sftp_check_creator_file_access(string what) {
+    if (SandboxManager::isCallerRestricted(DOM_FILESYSTEM)) {
+        throw "PERMISSION-DENIED", sprintf("%s cannot be used: the calling code is restricted from the FILESYSTEM "
+            "functional domain", what);
+    }
+}
+
+#! Refuses a file location given in a request if the calling code is restricted from a domain of its handler
+/** The handler of the location's scheme decides the domains (see
+    @ref FileLocationHandler::AbstractFileLocationHandler::getCallerDomains()
+    "AbstractFileLocationHandler::getCallerDomains()"); the calling code is judged as by
+    @ref Qore::SandboxManager::isLentToRestricted() "SandboxManager::isLentToRestricted()", so the code that a lent
+    object was lent to is refused too, which the read and write methods of FileLocationHandler do not do themselves.
+
+    @param location the location as given in the request
+
+    @throw LOCATION-ERROR the location's options cannot be parsed
+    @throw PERMISSION-DENIED the calling code is restricted from a functional domain of the location's handler
+*/
+sub sftp_check_caller_location(string location) {
+    string scheme = (location =~ x/^(\w+):\/\//)[0] ?? "file";
+    AbstractFileLocationHandler handler;
+    try {
+        handler = FileLocationHandler::getHandler(scheme);
+    } catch (hash<ExceptionInfo> ex) {
+        if (ex.err == "SCHEME-ERROR") {
+            # an unknown scheme is refused when the location is used, before anything is transferred
+            return;
+        }
+        rethrow;
+    }
+    # the options at the end of the location, as FileLocationHandler takes them
+    *hash<auto> opts;
+    *string opt_str = (location =~ x/((?:{).*(?:}))$/)[0];
+    if (opt_str) {
+        auto v = parse_to_qore_value(opt_str);
+        if (v.typeCode() == NT_HASH) {
+            opts = v;
+        } else if (v.strp()) {
+            opts = {v: True};
+        } else {
+            throw "LOCATION-ERROR", "the options of the location cannot be parsed";
+        }
+    }
+    int dom = handler.getCallerDomains(scheme, opts);
+    if (dom && SandboxManager::isLentToRestricted(dom)) {
+        throw "PERMISSION-DENIED", sprintf("the calling code may not use this %y location, as it is restricted from "
+            "a functional domain of its handler", scheme);
     }
 }
 }
