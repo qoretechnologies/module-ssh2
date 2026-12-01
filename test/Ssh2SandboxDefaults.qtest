@@ -75,6 +75,15 @@ hash<auto> sub client_defaults() {
 ";
     }
 
+    public {
+        #! the options that the package test runners give every connecting suite (debian/tests/run-suites,
+        #! rpm/run-tests.py), as Ssh2Sandbox.qtest takes them; this suite makes no connection and does not use them
+        const MyOpts = Opts + {
+            "uri": "uri=s",
+            "privkey": "k,private-key=s",
+        };
+    }
+
     private {
         #! the process-wide defaults when the test starts, restored after each case
         bool verify;
@@ -83,7 +92,9 @@ hash<auto> sub client_defaults() {
         *string known_hosts;
     }
 
-    constructor() : Test("Ssh2SandboxDefaultsTest", "1.0", \ARGV) {
+    constructor() : Test("Ssh2SandboxDefaultsTest", "1.0", \ARGV, MyOpts) {
+        # the server URI that the Debian runner gives as an argument, unused
+        shift ARGV;
         addTestCase("sandboxed code cannot disable host key verification", \verifyTest());
         addTestCase("sandboxed code cannot make the host key policy less strict", \policyTest());
         addTestCase("sandboxed code can make the defaults stricter", \stricterTest());
