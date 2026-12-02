@@ -35,6 +35,27 @@
       known_hosts file exists but cannot be read or parsed, rather than silently connecting
       without verification
 
+    @section host_key_pinning_bp Host Key Pinning
+    A host key can be pinned on an object, with no known_hosts file, with
+    @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "setExpectedHostKey()" (or the \c expected_host_key option of
+    the SSH and SFTP connections, the SFTP client data provider and the SFTP poller): the value is the OpenSSH SHA256
+    fingerprint of the key as printed by <tt>ssh-keygen -l</tt>, optionally preceded by the key type, for example
+    <tt>ssh-ed25519 SHA256:Lli48sBdPnI5Zn3EmCvEqlRhQdfdDPjZtQtXnosSg9k</tt>.
+    - only the pinned key is accepted, whether or not verification is enabled; any other key raises
+      \c SSH2-HOSTKEY-MISMATCH, whose \c arg is a @ref Qore::SSH2::Ssh2HostKeyMismatchInfo "Ssh2HostKeyMismatchInfo"
+      hash with the fingerprint and type of the presented key (\c source \c "expected-host-key")
+    - with verification enabled, a different key recorded for the host in the known_hosts file or refused by the host
+      key store is still refused; a key recorded nowhere is accepted for the connection under every
+      @ref Qore::SSH2::Ssh2HostKeyPolicy "policy" and process default, and is not recorded
+    - after a connection, @ref Qore::SSH2::SSH2Base::getHostKeyInfo() "getHostKeyInfo()" and
+      @ref Qore::SSH2::SSH2Base::getHostKeyFingerprint() "getHostKeyFingerprint()" return the key that the server
+      presented, which an application can store as the pin of later connections (trust on first use per connection)
+
+    The pin is a setting of the object only and has no process-wide default.  It never widens what an object accepts
+    beyond what its own configuration can already accept (code that can set a pin on an object can also disable its
+    verification), so it is not restricted for sandboxed code; the \c "sftppoller" data provider of an SFTP connection
+    takes the connection's pin and refuses another one from its caller.
+
     @section embedding_multitenant Embedding in Multi-Tenant Applications
     In an embedding application where the OS/UNIX user running the process is unrelated to the
     logical user making SSH/SFTP connections, the OS user's <tt>~/.ssh/known_hosts</tt> file may be

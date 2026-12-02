@@ -5,6 +5,13 @@
     @tableofcontents
 
     @section ssh2v210 ssh2 Module Version 2.1.0
+    - Added per-object SSH host key pinning: @ref Qore::SSH2::SSH2Base::setExpectedHostKey()
+      "SSH2Base::setExpectedHostKey()" accepts only the server key with a given OpenSSH SHA256 fingerprint and raises
+      \c SSH2-HOSTKEY-MISMATCH with the presented key otherwise, and
+      @ref Qore::SSH2::SSH2Base::getHostKeyInfo() "SSH2Base::getHostKeyInfo()" and
+      @ref Qore::SSH2::SSH2Base::getHostKeyFingerprint() "SSH2Base::getHostKeyFingerprint()" report the key of the
+      last connection; the \c expected_host_key option sets it on the SSH and SFTP connections, the SFTP client data
+      provider and the SFTP poller (see @ref host_key_pinning_bp; <a href="https://github.com/qoretechnologies/module-ssh2/issues/135">issue 135</a>).
     - Added SFTPClient::publishVerified() and SFTPClient::acquireVerified(), typed agreements and reconciliation receipts.
     - Added the "Publish verified file" and "Acquire verified file" provider actions and opt-in verified SFTP polling.
     - The connection classes of the Ssh2Connections module declare the functional domains of their clients, so
