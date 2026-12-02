@@ -15,6 +15,18 @@
           "source": "A connection to a server with SSH",
           "message": "A connection to a server with SSH"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "Expected host key"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "The SHA256 fingerprint of the server's host key"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.aG9zdF9rZXlfcG9saWN5.display_name": {
           "source": "Host key policy",
           "message": "Host key policy"

@@ -204,6 +204,8 @@ DLLLOCAL const TypedHashDecl* hashdeclSsh2StatInfo;
 DLLLOCAL const TypedHashDecl* hashdeclSftpStatVfsInfo;
 DLLLOCAL const TypedHashDecl* hashdeclSsh2ExitSignalInfo;
 DLLLOCAL const TypedHashDecl* hashdeclSsh2HostKeyInfo;
+DLLLOCAL const TypedHashDecl* hashdeclSsh2HostKeyFingerprintInfo;
+DLLLOCAL const TypedHashDecl* hashdeclSsh2HostKeyMismatchInfo;
 // module-internal cache of the sshutil abstract provider classes; populated
 // in ssh2_module_init() by dlsym() on sshutil's public accessor functions
 // after the declared sshutil dependency has been loaded
@@ -369,6 +371,8 @@ static void ssh2_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
     hashdeclSftpStatVfsInfo = init_hashdecl_SftpStatVfsInfo(ssh2ns);
     hashdeclSsh2ExitSignalInfo = init_hashdecl_Ssh2ExitSignalInfo(ssh2ns);
     hashdeclSsh2HostKeyInfo = init_hashdecl_Ssh2HostKeyInfo(ssh2ns);
+    hashdeclSsh2HostKeyFingerprintInfo = init_hashdecl_Ssh2HostKeyFingerprintInfo(ssh2ns);
+    hashdeclSsh2HostKeyMismatchInfo = init_hashdecl_Ssh2HostKeyMismatchInfo(ssh2ns);
 
     // all classes belonging to here
     enumSsh2HostKeyPolicy = init_enum_Ssh2HostKeyPolicy(ssh2ns);

@@ -23,6 +23,18 @@
           "source": "SSH Connection",
           "message": "SSH připojení"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "Očekávaný klíč hostitele serveru: otisk OpenSSH SHA256, jak jej vypisuje `ssh-keygen -l` (`SHA256:` a hash v base64 bez doplnění), volitelně uvozený typem klíče a mezerou (např. `ssh-ed25519 SHA256:...`); je-li nastaven, přijímá se pouze tento klíč hostitele bez ohledu na to, zda je ověřování klíče hostitele zapnuto, a klíč, který pro hostitele není zaznamenán, se pro spojení přijme při každé zásadě klíčů hostitele, aniž by byl zaznamenán; prázdná hodnota nenastavuje žádný očekávaný klíč hostitele"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "Očekávaný klíč hostitele"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "Otisk SHA256 klíče hostitele serveru"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
           "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
           "message": "Cesta k souboru known_hosts OpenSSH pro ověření klíče hostitele; proměnné prostředí mohou být v cestě předponovány znakem '$'; pokud je nastavena na prázdný řetězec, není soubor known_hosts nakonfigurován; pokud není nastavena, použije se výchozí hodnota modulu ssh2 (obvykle soubor ~/.ssh/known_hosts lokálního uživatele, pokud aplikace nezměnila nebo nevypnula výchozí hodnotu modulu)"

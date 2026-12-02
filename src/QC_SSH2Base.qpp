@@ -531,6 +531,89 @@ enum<Ssh2HostKeyPolicy> SSH2Base::getHostKeyPolicy() [flags=CONSTANT] {
     return (int64)myself->getHostKeyPolicy();
 }
 
+//! Sets the expected host key of the server (per-object host key pinning)
+/** @par Example:
+    @code{.py}
+SFTPClient sc("sftp://user@host");
+sc.setExpectedHostKey("ssh-ed25519 SHA256:Lli48sBdPnI5Zn3EmCvEqlRhQdfdDPjZtQtXnosSg9k");
+sc.connect();
+    @endcode
+
+    When an expected host key is set, a connection succeeds only if the server presents that key; any other key
+    raises \c SSH2-HOSTKEY-MISMATCH before the known_hosts file or host key store is read or written, and before
+    any credentials are sent.  The expected key only narrows the keys that are accepted:
+    - it is checked whether or not host key verification is enabled (see @ref setVerifyHostKey())
+    - with verification enabled, the server's key is then also checked against the known_hosts file or the host
+      key store (see @ref setHostKeyStore()): a different key recorded there for the host still raises
+      \c SSH2-HOSTKEY-MISMATCH, and a key that the store refuses is still refused
+    - a key that is not recorded there is accepted because it is the expected key, under every
+      @ref Qore::SSH2::Ssh2HostKeyPolicy "host key policy", for the current connection only: it is neither
+      written to the known_hosts file nor enrolled in the store, so no known_hosts file is needed, also with the
+      default @ref Qore::SSH2::Ssh2HostKeyPolicy::TrustOnFirstUse "TrustOnFirstUse" policy
+
+    |!Verification|!Server's key|!Recorded for the host|!Result
+    |any|not the expected key|any|\c SSH2-HOSTKEY-MISMATCH (\c source \c "expected-host-key")
+    |disabled|the expected key|not checked|accepted
+    |enabled|the expected key|the same key|accepted
+    |enabled|the expected key|another key, or refused by the store|refused as without an expected key (\c source \c "known-hosts" for a known_hosts mismatch)
+    |enabled|the expected key|nothing (unknown key)|accepted for this connection under every policy; nothing is recorded
+
+    A key that a host key store refuses raises the exception of the store's decision (for example
+    \c SSH2-HOSTKEY-MISMATCH or \c SSH2-HOSTKEY-REVOKED) with the store's decision hash as its \c arg, as without an
+    expected key.
+
+    The expected key does not enroll the key for qualified exchanges (@ref Qore::SSH2::SFTPClient::publishVerified()
+    "SFTPClient::publishVerified()", @ref Qore::SSH2::SFTPClient::acquireVerified() "SFTPClient::acquireVerified()"
+    and verified polling): an exchange without its own host key pin (\c host_key_sha256) still requires a key that
+    matches the known_hosts file or the host key store, and the expected key is checked in addition.
+
+    The expected key is a setting of this object only: there is no process-wide default for it, and it takes
+    precedence over the process-wide defaults (see @ref setDefaultHostKeyPolicy() and
+    @ref setDefaultKnownHostsFile()) for keys that are not recorded for the host.  The fingerprint of the key that
+    the server presented is available after the connection with @ref getHostKeyFingerprint() and
+    @ref getHostKeyInfo(), so it can be stored and used as the expected key of later connections.
+
+    The fingerprint is compared in constant time.  An \c SSH2-HOSTKEY-MISMATCH exception raised by this check has
+    a @ref Qore::SSH2::Ssh2HostKeyMismatchInfo "Ssh2HostKeyMismatchInfo" hash as its \c arg value, with the
+    fingerprint and type of the presented key.
+
+    @param expected the expected host key: an OpenSSH SHA256 fingerprint as printed by \c "ssh-keygen -l"
+    (\c "SHA256:" and the digest in base64 without padding), optionally preceded by the SSH name of the key type and
+    white space (ex: \c "ssh-ed25519 SHA256:..."), in which case the server's key must also have that type;
+    the key type is one of \c "ssh-rsa", \c "ssh-dss", \c "ecdsa-sha2-nistp256", \c "ecdsa-sha2-nistp384",
+    \c "ecdsa-sha2-nistp521" or \c "ssh-ed25519"; surrounding white space is ignored; @ref nothing "NOTHING"
+    clears the expected key
+
+    @throw SSH2-HOSTKEY-FINGERPRINT-ERROR the value is not an OpenSSH SHA256 fingerprint, optionally preceded by a
+    supported key type
+    @throw MISSING-FEATURE-ERROR the module was built with a libssh2 that cannot compute SHA256 host key
+    fingerprints, so the expected key could never be checked
+    @throw SSH2-CONNECTED this method cannot be called when a connection is established or being established
+
+    @see
+    - @ref getExpectedHostKey()
+    - @ref getHostKeyFingerprint()
+    - @ref host_key_pinning_bp
+
+    @since ssh2 2.1
+*/
+nothing SSH2Base::setExpectedHostKey(*string expected) [flags=NAMED_ARGS] {
+    myself->setExpectedHostKey(expected, xsink);
+}
+
+//! Returns the expected host key of the server
+/** @par Example:
+    @code{.py} *string expected = sc.getExpectedHostKey(); @endcode
+
+    @return the expected host key set with @ref setExpectedHostKey(), as \c "SHA256:<base64>" or
+    \c "<key-type> SHA256:<base64>" without surrounding white space, or @ref nothing "NOTHING" if none is set
+
+    @since ssh2 2.1
+*/
+*string SSH2Base::getExpectedHostKey() [flags=CONSTANT] {
+    return myself->getExpectedHostKey();
+}
+
 //! Sets the client identity provider object
 /** The provider is called during connection setup to return ordered client identity candidates.
     When a provider is configured, process-user fallback sources such as the SSH agent and default
@@ -863,6 +946,45 @@ nothing SSH2Base::addKnownHost(*string host, softint port = 0) [dom=FILESYSTEM;f
 #else
     xsink->raiseException("MISSING-FEATURE-ERROR", "the addKnownHost() method is not available; the ssh2 module was compiled with a version of libssh2 that does not support this operation");
 #endif
+}
+
+//! Returns the SHA256 fingerprint and type of the host key of the current or last connection
+/** @par Example:
+    @code{.py}
+sc.connect();
+hash<Ssh2HostKeyFingerprintInfo> h = sc.getHostKeyInfo();
+# ex: store h.key_type + " " + h.fingerprint and use it with setExpectedHostKey() for later connections
+    @endcode
+
+    The key is the one that the server presented in the current connection, or in the last one after a disconnect,
+    if it passed the host key checks of the object (see @ref setExpectedHostKey() and @ref setVerifyHostKey());
+    a new connection attempt clears it.  Unlike @ref getHostKey(), this method does not need a connection.
+
+    @return the SHA256 fingerprint in OpenSSH form and the type of the host key, or @ref nothing "NOTHING" if no
+    connection has passed the host key checks since the last connection attempt started, or if the module was built
+    with a libssh2 that cannot compute SHA256 host key fingerprints
+
+    @see @ref getHostKeyFingerprint()
+
+    @since ssh2 2.1
+*/
+*hash<Ssh2HostKeyFingerprintInfo> SSH2Base::getHostKeyInfo() [flags=CONSTANT] {
+    return myself->getHostKeyInfo(xsink);
+}
+
+//! Returns the SHA256 fingerprint of the host key of the current or last connection
+/** @par Example:
+    @code{.py} *string fp = sc.getHostKeyFingerprint(); # ex: "SHA256:Lli48sBdPnI5Zn3EmCvEqlRhQdfdDPjZtQtXnosSg9k" @endcode
+
+    @return the fingerprint in OpenSSH form (\c "SHA256:" and the digest in base64 without padding, as printed by
+    \c "ssh-keygen -l"), or @ref nothing "NOTHING" as described for @ref getHostKeyInfo()
+
+    @see @ref getHostKeyInfo()
+
+    @since ssh2 2.1
+*/
+*string SSH2Base::getHostKeyFingerprint() [flags=CONSTANT] {
+    return myself->getHostKeyFingerprint();
 }
 
 //! Sets private and optionally public key data from memory for authentication

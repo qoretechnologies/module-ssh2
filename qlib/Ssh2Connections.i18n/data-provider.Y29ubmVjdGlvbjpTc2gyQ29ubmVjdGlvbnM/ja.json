@@ -23,6 +23,18 @@
           "source": "SSH Connection",
           "message": "SSH接続"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "サーバーの想定ホスト鍵: `ssh-keygen -l` が表示する OpenSSH の SHA256 フィンガープリント（`SHA256:` とパディングなしの base64 のダイジェスト）で、先頭に鍵の種類と空白を付けることもできます（例: `ssh-ed25519 SHA256:...`）。設定すると、ホスト鍵の検証が有効かどうかにかかわらず、このホスト鍵だけが受け入れられます。ホストについて記録されていない鍵は、どのホスト鍵ポリシーでも記録されずにその接続に限り受け入れられます。空の値では想定ホスト鍵は設定されません"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "想定ホスト鍵"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "サーバーのホスト鍵の SHA256 フィンガープリント"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
           "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
           "message": "ホスト鍵検証用のOpenSSH known_hostsファイルへのパス；パスの先頭に環境変数を'$'で接頭辞付けることができる；空文字列に設定された場合、known_hostsファイルは設定されない；設定されていない場合、ssh2モジュールのデフォルトが適用される（通常はローカルユーザーの ~/.ssh/known_hosts ファイル、ただし埋め込みアプリケーションがモジュールのデフォルトを変更または無効化している場合を除く）"
