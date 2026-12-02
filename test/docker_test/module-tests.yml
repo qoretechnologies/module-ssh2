@@ -1,0 +1,24 @@
+stages:
+  - test
+
+default:
+  interruptible: true
+  tags:
+    - k8s
+
+variables:
+  REPO_NAME: module-ssh2
+  GITHUB_ORG: qoretechnologies
+
+.platform-test:
+  stage: test
+  script:
+    - CI_PIPELINE_SOURCE="$MODULE_PARENT_SOURCE" python3 test/docker_test/platform-ci.py
+
+test-ubuntu:
+  extends: .platform-test
+  image: $CI_REGISTRY/infrastructure/qore-test-base/qore-test-base:develop
+
+test-alpine:
+  extends: .platform-test
+  image: $CI_REGISTRY/infrastructure/qore-test-base/qore-test-base:develop-alpine
