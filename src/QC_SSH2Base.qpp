@@ -558,6 +558,15 @@ sc.connect();
     |enabled|the expected key|another key, or refused by the store|refused as without an expected key (\c source \c "known-hosts" for a known_hosts mismatch)
     |enabled|the expected key|nothing (unknown key)|accepted for this connection under every policy; nothing is recorded
 
+    A key that a host key store refuses raises the exception of the store's decision (for example
+    \c SSH2-HOSTKEY-MISMATCH or \c SSH2-HOSTKEY-REVOKED) with the store's decision hash as its \c arg, as without an
+    expected key.
+
+    The expected key does not enroll the key for qualified exchanges (@ref Qore::SSH2::SFTPClient::publishVerified()
+    "SFTPClient::publishVerified()", @ref Qore::SSH2::SFTPClient::acquireVerified() "SFTPClient::acquireVerified()"
+    and verified polling): an exchange without its own host key pin (\c host_key_sha256) still requires a key that
+    matches the known_hosts file or the host key store, and the expected key is checked in addition.
+
     The expected key is a setting of this object only: there is no process-wide default for it, and it takes
     precedence over the process-wide defaults (see @ref setDefaultHostKeyPolicy() and
     @ref setDefaultKnownHostsFile()) for keys that are not recorded for the host.  The fingerprint of the key that

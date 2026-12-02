@@ -2102,6 +2102,11 @@ QoreStringNode* SSH2Client::getHostKeyFingerprint() const {
 }
 
 int SSH2Client::checkConnectPreconditionsUnlocked(ExceptionSink* xsink) {
+    // a new connection attempt starts here in the blocking and the non-blocking paths: the host key of the last
+    // connection is not reported for it, also if it fails before its host key is checked
+    presented_host_key_fingerprint.clear();
+    presented_host_key_type.clear();
+
     // check for interrupt before connect
     if (qore_check_cancel(xsink)) {
         return -1;

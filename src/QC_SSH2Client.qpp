@@ -71,7 +71,8 @@ hashdecl Qore::SSH2::Ssh2HostKeyFingerprintInfo {
 //! SSH2 host key mismatch info hash
 /** The \c arg value of an \c SSH2-HOSTKEY-MISMATCH exception raised when the server's host key is not the
     expected host key (see @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "SSH2Base::setExpectedHostKey()") or
-    does not match the key recorded for the host in the known_hosts file
+    does not match the key recorded for the host in the known_hosts file; when a host key store refuses a key, the
+    \c arg value of the exception is the store's decision hash instead
 
     @since ssh2 2.1
 */
