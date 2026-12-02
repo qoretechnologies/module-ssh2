@@ -165,6 +165,8 @@ poller.waitStop();
 /** @page sftppollerreleasenotes SftpPoller Release Notes
 
     @section sftppollerv1_6 Version 1.6
+    - added the \c "expected_host_key" option, which pins the poller's client to one SSH host key (see
+      @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "SSH2Base::setExpectedHostKey()"; <a href="https://github.com/qoretechnologies/module-ssh2/issues/135">issue 135</a>)
     - the poller data providers report \c supports_refusal_redelivery in their provider info, as a file that an
       observer refuses stays on the server and is handled again
       (<a href="https://github.com/qoretechnologies/qore/issues/7563">qore issue 7563</a>)
@@ -274,7 +276,7 @@ public class SftpPoller {
 %ifndef PO_NO_THREAD_CONTROL
             "start_thread",
 %endif
-            "skip_file_content_retrieval", "commit_profile", "host_key_sha256",
+            "skip_file_content_retrieval", "commit_profile", "host_key_sha256", "expected_host_key",
         );
 
         #! all keys
@@ -314,6 +316,9 @@ public class SftpPoller {
 
         #! enables host key verification against the known_hosts file
         *bool verify_host_key;
+
+        #! the expected host key of the server (see @ref Qore::SSH2::SSH2Base::setExpectedHostKey())
+        *string expected_host_key;
 
         #! enables SSH agent authentication
         *bool use_agent;
@@ -586,6 +591,7 @@ public class SftpPoller {
         - \c delete_remote_file: if @ref True then the remote file is deleted on the SFTP server after processing.
           Cannot be set if \c move_remote_file is also set
         - \c encoding: the encoding for any text files received
+        - \c expected_host_key: the expected host key of the server (see @ref applyClientOptions())
         - \c host: (required) the hostname or address to connect to
         - \c host_key_policy: the policy for unknown host keys: \c "reject", \c "tofu" or \c "tofu-session" (see
           @ref applyClientOptions())
@@ -772,10 +778,13 @@ public class SftpPoller {
           an empty string configures no known_hosts file; if not set, the default of the \c ssh2 module applies
         - \c host_key_policy: the policy for unknown host keys: \c "reject", \c "tofu" or \c "tofu-session"
         - \c verify_host_key: enables host key verification against the known_hosts file
+        - \c expected_host_key: the expected host key of the server, an OpenSSH SHA256 fingerprint optionally
+          preceded by the key type (see @ref Qore::SSH2::SSH2Base::setExpectedHostKey()); an empty string sets none
         - \c use_agent: enables SSH agent authentication
         - \c keepalive_interval: the keepalive interval in seconds; 0 disables keepalive
 
         @throw OPTION-VALUE-ERROR invalid \c host_key_policy value
+        @throw SSH2-HOSTKEY-FINGERPRINT-ERROR invalid \c expected_host_key value
     */
     static applyClientOptions(SFTPClient sftp, hash<auto> options) {
         if (options.known_hosts.val()) {
@@ -789,6 +798,9 @@ public class SftpPoller {
         }
         if (exists options.verify_host_key) {
             sftp.setVerifyHostKey(options.verify_host_key);
+        }
+        if (options.expected_host_key.val()) {
+            sftp.setExpectedHostKey(options.expected_host_key);
         }
         if (exists options.use_agent) {
             sftp.setUseAgent(options.use_agent);
@@ -1615,6 +1627,18 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
                 "type": AbstractDataProviderTypeMap."bool",
                 "desc": "Enable host key verification against the known_hosts file",
                 "default_value": True,
+            },
+
+            "expected_host_key": <DataProviderOptionInfo>{
+                "display_name": "Expected host key",
+                "short_desc": "The SHA256 fingerprint of the server's host key",
+                "type": AbstractDataProviderTypeMap."string",
+                "desc": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen "
+                    "-l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key "
+                    "type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, "
+                    "whether or not host key verification is enabled, and a key that is not recorded for the host "
+                    "is accepted for the connection under every host key policy without being recorded; an empty "
+                    "value sets no expected host key",
             },
 
             "use_agent": <DataProviderOptionInfo>{

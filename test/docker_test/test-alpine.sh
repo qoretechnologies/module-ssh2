@@ -57,6 +57,13 @@ chown -R qore:qore ${MODULE_SRC_DIR} /home/qore
 
 passwd -u qore
 
+# the tests refuse host keys, and so close connections before authentication, on purpose; OpenSSH 9.8 and later
+# then refuse further connections from the test client for a while (PerSourcePenalties "noauth"), so the client
+# address is exempted where the server has the setting
+if /usr/sbin/sshd -T -h /home/qore/.ssh/id_rsa 2>/dev/null | grep -qi '^persourcepenalties '; then
+    echo "PerSourcePenaltyExemptList 127.0.0.1/32,::1/128" >> /etc/ssh/sshd_config
+fi
+
 # run SSH server
 mkdir -p /var/run/sshd
 /usr/sbin/sshd -h /home/qore/.ssh/id_rsa # -E /var/log/sshd

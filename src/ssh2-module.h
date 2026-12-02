@@ -61,6 +61,8 @@ DLLLOCAL TypedHashDecl* init_hashdecl_Ssh2StatInfo(QoreNamespace& ns);
 DLLLOCAL TypedHashDecl* init_hashdecl_SftpStatVfsInfo(QoreNamespace& ns);
 DLLLOCAL TypedHashDecl* init_hashdecl_Ssh2ExitSignalInfo(QoreNamespace& ns);
 DLLLOCAL TypedHashDecl* init_hashdecl_Ssh2HostKeyInfo(QoreNamespace& ns);
+DLLLOCAL TypedHashDecl* init_hashdecl_Ssh2HostKeyFingerprintInfo(QoreNamespace& ns);
+DLLLOCAL TypedHashDecl* init_hashdecl_Ssh2HostKeyMismatchInfo(QoreNamespace& ns);
 DLLLOCAL QoreEnumDecl* init_enum_Ssh2HostKeyPolicy(QoreNamespace& ns);
 DLLLOCAL QoreEnumDecl* init_enum_Ssh2ClientAuthOrder(QoreNamespace& ns);
 DLLLOCAL QoreEnumDecl* init_enum_Ssh2ClientIdentityFallbackPolicy(QoreNamespace& ns);
@@ -75,6 +77,8 @@ DLLLOCAL extern const TypedHashDecl* hashdeclSsh2StatInfo;
 DLLLOCAL extern const TypedHashDecl* hashdeclSftpStatVfsInfo;
 DLLLOCAL extern const TypedHashDecl* hashdeclSsh2ExitSignalInfo;
 DLLLOCAL extern const TypedHashDecl* hashdeclSsh2HostKeyInfo;
+DLLLOCAL extern const TypedHashDecl* hashdeclSsh2HostKeyFingerprintInfo;
+DLLLOCAL extern const TypedHashDecl* hashdeclSsh2HostKeyMismatchInfo;
 DLLLOCAL extern QoreEnumDecl* enumSsh2ClientAuthOrder;
 DLLLOCAL extern QoreEnumDecl* enumSsh2ClientIdentityFallbackPolicy;
 

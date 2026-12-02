@@ -323,6 +323,18 @@
           "source": "Enable host key verification against the known_hosts file",
           "message": "啟用主機金鑰驗證，對照 known_hosts 檔案"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "預期主機金鑰"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "伺服器主機金鑰的 SHA256 指紋"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "伺服器的預期主機金鑰：`ssh-keygen -l` 所顯示的 OpenSSH SHA256 指紋（`SHA256:` 加上不含填補的 base64 摘要），前面可加上金鑰類型與空白（例如 `ssh-ed25519 SHA256:...`）；設定後，無論是否啟用主機金鑰驗證，都只接受此主機金鑰，而未針對該主機記錄的金鑰在任何主機金鑰原則下都只對此連線接受且不會被記錄；空值則不設定預期主機金鑰"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.display_name": {
           "source": "Use SSH agent",
           "message": "使用 SSH 代理"

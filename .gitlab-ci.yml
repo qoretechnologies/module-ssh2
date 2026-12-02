@@ -1,23 +1,16 @@
 stages:
   - test
 
-default:
-  tags:
-    - k8s
-
-variables:
-  REPO_NAME: module-ssh2
-  GITHUB_ORG: qoretechnologies
-
-.platform-test:
+# Hold one project lock for the entire parallel test matrix.
+module-tests:
   stage: test
-  script:
-    - python3 test/docker_test/platform-ci.py
-
-test-ubuntu:
-  extends: .platform-test
-  image: $CI_REGISTRY/infrastructure/qore-test-base/qore-test-base:develop
-
-test-alpine:
-  extends: .platform-test
-  image: $CI_REGISTRY/infrastructure/qore-test-base/qore-test-base:develop-alpine
+  interruptible: true
+  resource_group: tests-$CI_PROJECT_NAME
+  variables:
+    MODULE_PARENT_SOURCE: $CI_PIPELINE_SOURCE
+  trigger:
+    include:
+      - local: /test/docker_test/module-tests.yml
+    strategy: mirror
+    forward:
+      pipeline_variables: true
