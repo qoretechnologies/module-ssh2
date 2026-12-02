@@ -52,6 +52,52 @@ hashdecl Qore::SSH2::Ssh2HostKeyInfo {
     binary key_data;
 }
 
+//! SSH2 host key fingerprint info hash
+/** Describes the host key that the server presented; returned by
+    @ref Qore::SSH2::SSH2Base::getHostKeyInfo() "SSH2Base::getHostKeyInfo()"
+
+    @since ssh2 2.1
+*/
+hashdecl Qore::SSH2::Ssh2HostKeyFingerprintInfo {
+    //! the SHA256 fingerprint of the host key in OpenSSH form: \c "SHA256:" and the digest in base64 without padding
+    /** ex: \c "SHA256:Lli48sBdPnI5Zn3EmCvEqlRhQdfdDPjZtQtXnosSg9k", as printed by \c "ssh-keygen -l"
+    */
+    string fingerprint;
+
+    //! the SSH name of the key type (e.g. \c "ssh-ed25519", \c "ecdsa-sha2-nistp256", \c "ssh-rsa")
+    string key_type;
+}
+
+//! SSH2 host key mismatch info hash
+/** The \c arg value of an \c SSH2-HOSTKEY-MISMATCH exception raised when the server's host key is not the
+    expected host key (see @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "SSH2Base::setExpectedHostKey()") or
+    does not match the key recorded for the host in the known_hosts file
+
+    @since ssh2 2.1
+*/
+hashdecl Qore::SSH2::Ssh2HostKeyMismatchInfo {
+    //! the host name of the server
+    string host;
+
+    //! the port number of the server
+    int port;
+
+    //! the check that refused the key: \c "expected-host-key" or \c "known-hosts"
+    string source;
+
+    //! the SHA256 fingerprint of the presented host key in OpenSSH form (\c "SHA256:<base64>"), if available
+    *string fingerprint;
+
+    //! the SSH name of the type of the presented host key (e.g. \c "ssh-ed25519")
+    string key_type;
+
+    //! the expected SHA256 fingerprint in OpenSSH form, if an expected host key is set
+    *string expected_fingerprint;
+
+    //! the expected key type, if the expected host key gives one
+    *string expected_key_type;
+}
+
 //! SSH2 connection info hash
 /**
 */

@@ -40,6 +40,8 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#include <openssl/crypto.h>
+
 #include <assert.h>
 #include <unistd.h>
 #ifndef _Q_WINDOWS
@@ -328,6 +330,179 @@ static const char* ssh2_hostkey_type_name(int type) {
     return "unknown";
 }
 
+//! the SSH names of the host key types that an expected host key can require
+static const char* ssh2_expected_host_key_types[] = {
+    "ssh-rsa",
+    "ssh-dss",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-ed25519",
+};
+
+//! the size of a SHA256 digest in bytes
+static constexpr size_t SSH2_SHA256_DIGEST_LEN = 32;
+//! the length of a SHA256 digest in base64 without padding, as OpenSSH prints it
+static constexpr size_t SSH2_SHA256_B64_LEN = 43;
+//! the prefix of an OpenSSH SHA256 fingerprint
+static constexpr const char* SSH2_SHA256_FP_PREFIX = "SHA256:";
+static constexpr size_t SSH2_SHA256_FP_PREFIX_LEN = 7;
+
+static const char ssh2_b64_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+//! returns the given bytes in base64 without padding, as OpenSSH prints fingerprints
+static std::string ssh2_base64_nopad(const unsigned char* data, size_t len) {
+    std::string rv;
+    rv.reserve((len * 4 + 2) / 3);
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; ++i) {
+        acc = (acc << 8) | data[i];
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            rv.push_back(ssh2_b64_chars[(acc >> bits) & 0x3f]);
+        }
+        acc &= (1u << bits) - 1;
+    }
+    if (bits) {
+        rv.push_back(ssh2_b64_chars[(acc << (6 - bits)) & 0x3f]);
+    }
+    return rv;
+}
+
+//! returns the value of a base64 character, or -1 if it is none
+static int ssh2_base64_value(char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A';
+    }
+    if (c >= 'a' && c <= 'z') {
+        return c - 'a' + 26;
+    }
+    if (c >= '0' && c <= '9') {
+        return c - '0' + 52;
+    }
+    if (c == '+') {
+        return 62;
+    }
+    if (c == '/') {
+        return 63;
+    }
+    return -1;
+}
+
+//! decodes the base64 text of a SHA256 digest without padding; only the canonical encoding is accepted
+/** @return true if \a str is the canonical unpadded base64 encoding of 32 bytes, which are returned in \a digest
+*/
+static bool ssh2_decode_sha256_base64(const char* str, size_t len, std::string& digest) {
+    if (len != SSH2_SHA256_B64_LEN) {
+        return false;
+    }
+    digest.clear();
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; ++i) {
+        int v = ssh2_base64_value(str[i]);
+        if (v < 0) {
+            return false;
+        }
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            digest.push_back((char)((acc >> bits) & 0xff));
+        }
+        acc &= (1u << bits) - 1;
+    }
+    // 43 characters carry 258 bits: the 2 bits left over must be zero in the canonical encoding
+    return digest.size() == SSH2_SHA256_DIGEST_LEN && !acc;
+}
+
+//! returns the OpenSSH SHA256 fingerprint of a raw digest: "SHA256:" and the digest in base64 without padding
+static std::string ssh2_sha256_fingerprint(const std::string& digest) {
+    return std::string(SSH2_SHA256_FP_PREFIX)
+        + ssh2_base64_nopad((const unsigned char*)digest.data(), digest.size());
+}
+
+static bool ssh2_is_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+//! parses an expected host key: \c "SHA256:<base64>" or \c "<key-type> SHA256:<base64>"
+/** @return 0 for OK, -1 if an exception was raised
+*/
+static int ssh2_parse_expected_host_key(const char* str, size_t len, std::string& digest, std::string& type,
+        ExceptionSink* xsink) {
+    // surrounding white space is ignored, as a pasted value can have it
+    size_t start = 0;
+    while (start < len && ssh2_is_space(str[start])) {
+        ++start;
+    }
+    while (len > start && ssh2_is_space(str[len - 1])) {
+        --len;
+    }
+    // an optional key type, separated from the fingerprint by white space
+    size_t fp_start = start;
+    type.clear();
+    for (size_t i = start; i < len; ++i) {
+        if (ssh2_is_space(str[i])) {
+            type.assign(str + start, i - start);
+            fp_start = i;
+            while (fp_start < len && ssh2_is_space(str[fp_start])) {
+                ++fp_start;
+            }
+            break;
+        }
+    }
+    if (!type.empty()) {
+        bool found = false;
+        for (const char* t : ssh2_expected_host_key_types) {
+            if (type == t) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            xsink->raiseException("SSH2-HOSTKEY-FINGERPRINT-ERROR", "invalid expected host key: the key type before "
+                "the fingerprint must be one of ssh-rsa, ssh-dss, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, "
+                "ecdsa-sha2-nistp521 or ssh-ed25519");
+            return -1;
+        }
+    }
+    const char* fp = str + fp_start;
+    size_t fp_len = len - fp_start;
+    for (size_t i = 0; i < fp_len; ++i) {
+        if (ssh2_is_space(fp[i])) {
+            xsink->raiseException("SSH2-HOSTKEY-FINGERPRINT-ERROR", "invalid expected host key: expected "
+                "\"SHA256:<base64>\" or \"<key-type> SHA256:<base64>\", but the value has more than two words");
+            return -1;
+        }
+    }
+    if (fp_len < SSH2_SHA256_FP_PREFIX_LEN || strncmp(fp, SSH2_SHA256_FP_PREFIX, SSH2_SHA256_FP_PREFIX_LEN)) {
+        xsink->raiseException("SSH2-HOSTKEY-FINGERPRINT-ERROR", "invalid expected host key: the fingerprint must "
+            "be an OpenSSH SHA256 fingerprint starting with \"SHA256:\" (as printed by \"ssh-keygen -l\")");
+        return -1;
+    }
+    if (!ssh2_decode_sha256_base64(fp + SSH2_SHA256_FP_PREFIX_LEN, fp_len - SSH2_SHA256_FP_PREFIX_LEN, digest)) {
+        xsink->raiseException("SSH2-HOSTKEY-FINGERPRINT-ERROR", "invalid expected host key: the text after "
+            "\"SHA256:\" must be the %d-character base64 encoding of a SHA256 digest without padding, as OpenSSH "
+            "prints it", (int)SSH2_SHA256_B64_LEN);
+        return -1;
+    }
+    return 0;
+}
+
+//! returns the raw SHA256 digest of the session's host key, or an empty string if libssh2 cannot compute it
+static std::string ssh2_host_key_sha256(LIBSSH2_SESSION* session) {
+#ifdef LIBSSH2_HOSTKEY_HASH_SHA256
+    const char* sha256 = libssh2_hostkey_hash(session, LIBSSH2_HOSTKEY_HASH_SHA256);
+    if (sha256) {
+        return std::string(sha256, SSH2_SHA256_DIGEST_LEN);
+    }
+#endif
+    return std::string();
+}
+
 static const char* ssh2_hostkey_decision_exception(const std::string& decision) {
     if (decision == "unknown") {
         return "SSH2-HOSTKEY-UNKNOWN";
@@ -591,7 +766,7 @@ QoreHashNode* SSH2Client::makeObservedHostKeyInfo(const char* hostkey, size_t ho
 }
 
 int SSH2Client::verifyHostKeyWithStore(QoreObject* store, const char* hostkey, size_t hostkey_len, int hostkey_type,
-        int timeout_ms, ExceptionSink* xsink, bool require_known) {
+        int timeout_ms, ExceptionSink* xsink, bool require_known, bool pinned) {
     ReferenceHolder<QoreHashNode> ctxt(makeProviderContext("host-key-verify", timeout_ms, xsink), xsink);
     ReferenceHolder<QoreHashNode> observed(makeObservedHostKeyInfo(hostkey, hostkey_len, hostkey_type, xsink), xsink);
     if (*xsink) {
@@ -619,6 +794,13 @@ int SSH2Client::verifyHostKeyWithStore(QoreObject* store, const char* hostkey, s
     }
     if (ssh2_hostkey_decision_success(decision_name)) {
         known_host_key_matched = decision_name == "matched";
+        return 0;
+    }
+
+    // a key that the store does not know and that is the expected host key of this object (already checked) is
+    // accepted for this connection under every policy: the expected key takes the place of the policy for unknown
+    // keys, and nothing is enrolled in the store (module-ssh2 issue 135)
+    if (pinned && decision_name == "unknown") {
         return 0;
     }
 
@@ -1555,21 +1737,41 @@ void SSH2Client::finishConnectUnlocked() {
 
 int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool require_known) {
     known_host_key_matched = false;
+    presented_host_key_fingerprint.clear();
+    presented_host_key_type.clear();
+
+    // an expected host key (module-ssh2 issue 135) is checked whether or not verification is enabled
+    bool pinned = !expected_host_key_sha256.empty();
+
+    size_t hostkey_len = 0;
+    int hostkey_type = 0;
+    const char* hostkey = libssh2_session_hostkey(ssh_session, &hostkey_len, &hostkey_type);
+    if (!hostkey) {
+        if (!verify_host_key && !pinned) {
+            // nothing to verify, and no key to report
+            return 0;
+        }
+        disconnectUnlocked(true);
+        xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "could not retrieve server host key");
+        return -1;
+    }
+    const char* type_name = ssh2_hostkey_type_name(hostkey_type);
+    std::string digest = ssh2_host_key_sha256(ssh_session);
+
+    // the expected key is checked first, so a key that is not the expected one is refused before the known_hosts
+    // file or the host key store is read or written
+    if (pinned && checkExpectedHostKeyUnlocked(digest, type_name, xsink)) {
+        disconnectUnlocked(true);
+        return -1;
+    }
+
 #ifdef HAVE_LIBSSH2_KNOWNHOST_API
     // verify host key if enabled
     if (verify_host_key) {
-        size_t hostkey_len;
-        int hostkey_type;
-        const char* hostkey = libssh2_session_hostkey(ssh_session, &hostkey_len, &hostkey_type);
-        if (!hostkey) {
-            disconnectUnlocked(true);
-            xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "could not retrieve server host key");
-            return -1;
-        }
-
         if (host_key_store) {
             ReferenceHolder<QoreObject> store(host_key_store->objectRefSelf(), xsink);
-            if (verifyHostKeyWithStore(*store, hostkey, hostkey_len, hostkey_type, timeout_ms, xsink, require_known)) {
+            if (verifyHostKeyWithStore(*store, hostkey, hostkey_len, hostkey_type, timeout_ms, xsink, require_known,
+                    pinned)) {
                 disconnectUnlocked(true);
                 return -1;
             }
@@ -1581,7 +1783,8 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
             return -1;
         }
 
-        if (known_hosts_file.empty() && host_key_policy == SSH2_HOSTKEY_TOFU) {
+        // with an expected host key, the policy for unknown keys does not apply, so persistent TOFU needs no file
+        if (known_hosts_file.empty() && host_key_policy == SSH2_HOSTKEY_TOFU && !pinned) {
             libssh2_knownhost_free(nh);
             disconnectUnlocked(true);
             xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
@@ -1665,13 +1868,19 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
         if (check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH) {
             libssh2_knownhost_free(nh);
             disconnectUnlocked(true);
-            xsink && xsink->raiseException("SSH2-HOSTKEY-MISMATCH",
+            raiseHostKeyMismatchUnlocked(xsink, "known-hosts", digest, type_name, new QoreStringNodeMaker(
                 "host key for '%s:%d' does not match the key in the known hosts file '%s'; "
                 "this could indicate a man-in-the-middle attack",
-                sshhost.c_str(), sshport, known_hosts_file.c_str());
+                sshhost.c_str(), sshport, known_hosts_file.c_str()));
             return -1;
         } else if (check == LIBSSH2_KNOWNHOST_CHECK_NOTFOUND) {
-            if (!require_known && (host_key_policy == SSH2_HOSTKEY_TOFU || host_key_policy == SSH2_HOSTKEY_TOFU_SESSION)) {
+            if (pinned && !require_known) {
+                // the key is the expected host key of this object (already checked): it is accepted for this
+                // connection under every policy, as the expected key takes the place of the policy for unknown
+                // keys, and it is not written to the known_hosts file (module-ssh2 issue 135)
+                printd(5, "SSH2Client::connect(): host key for '%s:%d' accepted as the expected host key\n",
+                    sshhost.c_str(), sshport);
+            } else if (!require_known && (host_key_policy == SSH2_HOSTKEY_TOFU || host_key_policy == SSH2_HOSTKEY_TOFU_SESSION)) {
                 // Trust On First Use: record the key in this known-hosts context. If a known_hosts
                 // file is configured, persist it. SSH2_HOSTKEY_TOFU_SESSION also allows
                 // session-only trust when no known_hosts file is configured.
@@ -1769,7 +1978,127 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
     }
 #endif
 
+    // the key passed the host key checks: it is reported by getHostKeyInfo() and getHostKeyFingerprint()
+    if (!digest.empty()) {
+        presented_host_key_fingerprint = ssh2_sha256_fingerprint(digest);
+        presented_host_key_type = type_name;
+    }
     return 0;
+}
+
+int SSH2Client::checkExpectedHostKeyUnlocked(const std::string& digest, const char* type_name,
+        ExceptionSink* xsink) const {
+    assert(expected_host_key_sha256.size() == SSH2_SHA256_DIGEST_LEN);
+    if (digest.size() != SSH2_SHA256_DIGEST_LEN) {
+        // never skip the check: without the digest of the server's key it cannot be the expected one
+        xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "an expected host key is set for '%s:%d', but the "
+            "SHA256 digest of the server's host key could not be computed; refusing to connect",
+            sshhost.c_str(), sshport);
+        return -1;
+    }
+    // the digests are compared in constant time, and both checks are always made
+    bool digest_ok = !CRYPTO_memcmp(digest.data(), expected_host_key_sha256.data(), SSH2_SHA256_DIGEST_LEN);
+    bool type_ok = expected_host_key_type.empty() || expected_host_key_type == type_name;
+    if (digest_ok && type_ok) {
+        return 0;
+    }
+    raiseHostKeyMismatchUnlocked(xsink, "expected-host-key", digest, type_name, new QoreStringNodeMaker(
+        "host key for '%s:%d' (%s %s) is not the expected host key (%s%s%s); this could indicate a "
+        "man-in-the-middle attack", sshhost.c_str(), sshport, type_name, ssh2_sha256_fingerprint(digest).c_str(),
+        expected_host_key_type.c_str(), expected_host_key_type.empty() ? "" : " ",
+        ssh2_sha256_fingerprint(expected_host_key_sha256).c_str()));
+    return -1;
+}
+
+void SSH2Client::raiseHostKeyMismatchUnlocked(ExceptionSink* xsink, const char* source, const std::string& digest,
+        const char* type_name, QoreStringNode* desc) const {
+    SimpleRefHolder<QoreStringNode> desc_holder(desc);
+    if (!xsink) {
+        return;
+    }
+    ExceptionSink hxsink;
+    ReferenceHolder<QoreHashNode> info(new QoreHashNode(hashdeclSsh2HostKeyMismatchInfo, &hxsink), &hxsink);
+    info->setKeyValue("host", new QoreStringNode(sshhost), &hxsink);
+    info->setKeyValue("port", (int64)sshport, &hxsink);
+    info->setKeyValue("source", new QoreStringNode(source), &hxsink);
+    info->setKeyValue("key_type", new QoreStringNode(type_name), &hxsink);
+    if (!digest.empty()) {
+        info->setKeyValue("fingerprint", new QoreStringNode(ssh2_sha256_fingerprint(digest)), &hxsink);
+    }
+    if (!expected_host_key_sha256.empty()) {
+        info->setKeyValue("expected_fingerprint",
+            new QoreStringNode(ssh2_sha256_fingerprint(expected_host_key_sha256)), &hxsink);
+        if (!expected_host_key_type.empty()) {
+            info->setKeyValue("expected_key_type", new QoreStringNode(expected_host_key_type), &hxsink);
+        }
+    }
+    if (hxsink) {
+        // the info hash could not be built: the exception is raised without it
+        hxsink.clear();
+        xsink->raiseException(new QoreStringNode("SSH2-HOSTKEY-MISMATCH"), desc_holder.release());
+        return;
+    }
+    xsink->raiseException(new QoreStringNode("SSH2-HOSTKEY-MISMATCH"), desc_holder.release(), info.release());
+}
+
+int SSH2Client::setExpectedHostKey(const QoreString* expected, ExceptionSink* xsink) {
+    std::string digest, type;
+    if (expected) {
+#ifndef LIBSSH2_HOSTKEY_HASH_SHA256
+        xsink->raiseException("MISSING-FEATURE-ERROR", "an expected host key cannot be set: the ssh2 module was "
+            "compiled with a version of libssh2 that cannot compute SHA256 host key fingerprints");
+        return -1;
+#else
+        TempEncodingHelper str(expected, QCS_UTF8, xsink);
+        if (!str) {
+            return -1;
+        }
+        if (ssh2_parse_expected_host_key(str->c_str(), str->size(), digest, type, xsink)) {
+            return -1;
+        }
+#endif
+    }
+    AutoLocker al(m);
+    if (sshSessionActiveUnlocked()) {
+        xsink->raiseException(SSH2_CONNECTED,
+            "usage of SSH2Base::setExpectedHostKey() is not allowed when connected or connecting");
+        return -1;
+    }
+    expected_host_key_sha256 = digest;
+    expected_host_key_type = type;
+    return 0;
+}
+
+QoreStringNode* SSH2Client::getExpectedHostKey() const {
+    AutoLocker al(m);
+    if (expected_host_key_sha256.empty()) {
+        return nullptr;
+    }
+    QoreStringNode* rv = new QoreStringNode(expected_host_key_type);
+    if (!expected_host_key_type.empty()) {
+        rv->concat(' ');
+    }
+    rv->concat(ssh2_sha256_fingerprint(expected_host_key_sha256));
+    return rv;
+}
+
+QoreHashNode* SSH2Client::getHostKeyInfo(ExceptionSink* xsink) const {
+    AutoLocker al(m);
+    if (presented_host_key_fingerprint.empty()) {
+        return nullptr;
+    }
+    ReferenceHolder<QoreHashNode> rv(new QoreHashNode(hashdeclSsh2HostKeyFingerprintInfo, xsink), xsink);
+    rv->setKeyValue("fingerprint", new QoreStringNode(presented_host_key_fingerprint), xsink);
+    rv->setKeyValue("key_type", new QoreStringNode(presented_host_key_type), xsink);
+    if (*xsink) {
+        return nullptr;
+    }
+    return rv.release();
+}
+
+QoreStringNode* SSH2Client::getHostKeyFingerprint() const {
+    AutoLocker al(m);
+    return presented_host_key_fingerprint.empty() ? nullptr : new QoreStringNode(presented_host_key_fingerprint);
 }
 
 int SSH2Client::checkConnectPreconditionsUnlocked(ExceptionSink* xsink) {

@@ -213,6 +213,14 @@ private:
     bool verify_host_key;
     bool known_host_key_matched = false;  // Negotiated key matched a previously enrolled key, protected by m.
     int host_key_policy;
+    // The expected host key of this object (module-ssh2 issue 135): the raw SHA256 digest of the server's host key
+    // blob, empty if no key is expected, and the required key type, empty if any type is accepted; protected by m.
+    std::string expected_host_key_sha256;
+    std::string expected_host_key_type;
+    // The SHA256 fingerprint ("SHA256:<base64>") and type of the host key of the current or last connection, set
+    // when its host key check passed and cleared when a connection attempt starts; protected by m.
+    std::string presented_host_key_fingerprint;
+    std::string presented_host_key_type;
     QoreObject* host_key_store;
     QoreObject* client_identity_provider;
     int client_auth_order;
@@ -426,7 +434,20 @@ protected:
     DLLLOCAL QoreHashNode* makeObservedHostKeyInfo(const char* hostkey, size_t hostkey_len, int hostkey_type,
         ExceptionSink* xsink) const;
     DLLLOCAL int verifyHostKeyWithStore(QoreObject* store, const char* hostkey, size_t hostkey_len, int hostkey_type,
-        int timeout_ms, ExceptionSink* xsink, bool require_known);
+        int timeout_ms, ExceptionSink* xsink, bool require_known, bool pinned);
+
+    //! checks the server's host key against the expected host key of this object
+    /** @param digest the raw SHA256 digest of the server's host key blob; empty if it could not be computed
+        @param type_name the SSH name of the type of the server's host key
+
+        @return 0 if the key is the expected one, -1 if an exception was raised (the caller closes the connection)
+    */
+    DLLLOCAL int checkExpectedHostKeyUnlocked(const std::string& digest, const char* type_name,
+        ExceptionSink* xsink) const;
+
+    //! raises SSH2-HOSTKEY-MISMATCH with a Ssh2HostKeyMismatchInfo hash describing the presented key
+    DLLLOCAL void raiseHostKeyMismatchUnlocked(ExceptionSink* xsink, const char* source, const std::string& digest,
+        const char* type_name, QoreStringNode* desc) const;
     DLLLOCAL int tryAgentAuth(int timeout_ms, bool& loggedin, ExceptionSink* xsink);
     DLLLOCAL int tryProviderAuth(int timeout_ms, bool& loggedin, ExceptionSink* xsink);
     DLLLOCAL void channelDeletedUnlocked(SSH2Channel *channel) {
@@ -690,6 +711,15 @@ public:
         AutoLocker al(m);
         return host_key_policy;
     }
+
+    //! sets or clears (\a expected = nullptr) the expected host key; returns 0 for OK, -1 if an exception was raised
+    DLLLOCAL int setExpectedHostKey(const QoreString* expected, ExceptionSink* xsink);
+    //! returns the expected host key in the form accepted by setExpectedHostKey(), or nullptr if none is set
+    DLLLOCAL QoreStringNode* getExpectedHostKey() const;
+    //! returns a Ssh2HostKeyFingerprintInfo hash for the host key of the current or last connection, or nullptr
+    DLLLOCAL QoreHashNode* getHostKeyInfo(ExceptionSink* xsink) const;
+    //! returns the SHA256 fingerprint of the host key of the current or last connection, or nullptr
+    DLLLOCAL QoreStringNode* getHostKeyFingerprint() const;
 
     DLLLOCAL QoreHashNode* getHostKeyLocked(ExceptionSink* xsink);
     DLLLOCAL int addKnownHostLocked(const char* host, int port, ExceptionSink* xsink);
