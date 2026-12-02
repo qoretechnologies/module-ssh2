@@ -161,7 +161,9 @@ class Ssh2HostKeyPinTest inherits QUnit::Test {
         if (system("command -v ssh-keyscan >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1")) {
             testSkip("ssh-keyscan or ssh-keygen is not available");
         }
-        string type = server_key.key_type =~ /^ecdsa/ ? "ecdsa" : server_key.key_type.substr(4);
+        string type = server_key.key_type =~ /^ecdsa/
+            ? "ecdsa"
+            : (server_key.key_type == "ssh-dss" ? "dsa" : server_key.key_type.substr(4));
         string out = backquote(sprintf("ssh-keyscan -t %s -p %d %s 2>/dev/null | ssh-keygen -lf - 2>/dev/null", type,
             url.port ?? 22, url.host));
         assertRegex(" " + server_key.fingerprint + " ", out);
@@ -240,6 +242,34 @@ class Ssh2HostKeyPinTest inherits QUnit::Test {
         connectFails(sc, "SSH2-HOSTKEY-UNKNOWN");
         assertEq(NOTHING, sc.getHostKeyInfo());
 
+        # also one that fails before the host key is checked: here the key exchange fails, as the client offers only
+        # a host key algorithm that the server does not have
+        sc = getClient();
+        sc.setVerifyHostKey(False);
+        sc.connect(timeout);
+        sc.disconnect();
+        assertEq(server_key, sc.getHostKeyInfo());
+        # the algorithms of host key types that servers rarely have; one that the server has connects, and the
+        # client then reports its key, so another one is tried
+        bool kex_failed;
+        foreach string alg in (("ssh-dss", "ecdsa-sha2-nistp521", "ecdsa-sha2-nistp384")) {
+            if (alg == server_key.key_type || !inlist(alg, sc.getSupportedAlgorithms("HOSTKEY"))) {
+                continue;
+            }
+            sc.setMethodPreference("HOSTKEY", alg);
+            try {
+                sc.connect(timeout);
+                sc.disconnect();
+                assertNeq(server_key.key_type, sc.getHostKeyInfo().key_type, alg);
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq("SSH2-ERROR", ex.err, ex.desc);
+                assertEq(NOTHING, sc.getHostKeyInfo(), alg);
+                assertEq(NOTHING, sc.getHostKeyFingerprint(), alg);
+                kex_failed = True;
+                break;
+            }
+        }
+        assertTrue(kex_failed, "the server has a key of every type tried");
         # the reported key, stored as the expected key of another object, is accepted (trust on first use per
         # connection)
         SSH2Client sc2 = getClient();
@@ -347,7 +377,7 @@ class Ssh2HostKeyPinTest inherits QUnit::Test {
         other_key = other_key.substr(0, other_key.size() - 1) + binary(chr(other_key[other_key.size() - 1] ^ 1));
         File f();
         f.open2(wrong, O_CREAT | O_WRONLY | O_TRUNC, 0600);
-        f.printf("%s %s %s\n", parse_url("ssh://" + uri).host, server_key.key_type, make_base64_string(other_key));
+        f.printf("%s %s %s\n", getKnownHostsName(), server_key.key_type, make_base64_string(other_key));
         f.close();
         f.open2(empty, O_CREAT | O_WRONLY | O_TRUNC, 0600);
         f.close();
@@ -412,7 +442,7 @@ class Ssh2HostKeyPinTest inherits QUnit::Test {
         File f();
         f.open2(wrong, O_CREAT | O_WRONLY | O_TRUNC, 0600);
         f.printf("%s ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBhm0g6S5zqN/dWbNsI2IqYn1L6XoEo0iMpo86+4rQ2C\n",
-            parse_url("ssh://" + uri).host);
+            getKnownHostsName());
         f.close();
 
         foreach enum<Ssh2HostKeyPolicy> policy in (Policies) {
@@ -657,6 +687,12 @@ class Ssh2HostKeyPinTest inherits QUnit::Test {
             return ex;
         }
         fail(sprintf("the connection must fail with %s", err));
+    }
+
+    #! returns the name of the server in a known_hosts file: the host, or "[host]:port" for another port than 22
+    private string getKnownHostsName() {
+        hash<UrlInfo> url = parse_url("ssh://" + uri);
+        return (url.port ?? 22) == 22 ? url.host : sprintf("[%s]:%d", url.host, url.port);
     }
 
     #! returns a valid fingerprint that is not the server's
