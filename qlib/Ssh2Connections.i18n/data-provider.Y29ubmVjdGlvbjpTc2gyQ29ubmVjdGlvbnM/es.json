@@ -23,6 +23,18 @@
           "source": "SSH Connection",
           "message": "Conexión SSH"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "La clave de host esperada del servidor: una huella SHA256 de OpenSSH tal como la muestra `ssh-keygen -l` (`SHA256:` y el resumen en base64 sin relleno), precedida opcionalmente por el tipo de clave y un espacio (p. ej. `ssh-ed25519 SHA256:...`); si se establece, solo se acepta esta clave de host, esté o no habilitada la verificación de claves de host, y una clave que no está registrada para el host se acepta para la conexión con cualquier política de claves de host sin registrarse; un valor vacío no establece ninguna clave de host esperada"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "Clave de host esperada"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "La huella SHA256 de la clave de host del servidor"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
           "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
           "message": "Una ruta a un archivo known_hosts de OpenSSH para la verificación de claves de host; se pueden prefijar variables de entorno con '$' en la ruta; si se establece como una cadena vacía, no se configura ningún archivo known_hosts; si no se establece, se aplica el valor predeterminado del módulo ssh2 (normalmente el archivo ~/.ssh/known_hosts del usuario local, a menos que la aplicación anfitriona haya cambiado o deshabilitado el valor predeterminado)"

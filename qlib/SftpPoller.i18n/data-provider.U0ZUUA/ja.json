@@ -323,6 +323,18 @@
           "source": "Enable host key verification against the known_hosts file",
           "message": "known_hosts ファイルに対するホスト鍵の検証を有効化"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "想定ホスト鍵"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "サーバーのホスト鍵の SHA256 フィンガープリント"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "サーバーの想定ホスト鍵: `ssh-keygen -l` が表示する OpenSSH の SHA256 フィンガープリント（`SHA256:` とパディングなしの base64 のダイジェスト）で、先頭に鍵の種類と空白を付けることもできます（例: `ssh-ed25519 SHA256:...`）。設定すると、ホスト鍵の検証が有効かどうかにかかわらず、このホスト鍵だけが受け入れられます。ホストについて記録されていない鍵は、どのホスト鍵ポリシーでも記録されずにその接続に限り受け入れられます。空の値では想定ホスト鍵は設定されません"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.display_name": {
           "source": "Use SSH agent",
           "message": "SSHエージェントを使用する"
