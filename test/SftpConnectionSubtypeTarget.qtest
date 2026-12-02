@@ -41,7 +41,13 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
 
         #! the members of the poller that the connection's values set
         const PollerMembers = ("host", "port", "user", "pass", "keyfile", "known_hosts", "host_key_policy",
-            "verify_host_key", "use_agent", "path");
+            "verify_host_key", "use_agent", "expected_host_key", "path");
+
+        #! the connection's expected host key (module-ssh2 issue 135)
+        const ExpectedHostKey = "ssh-ed25519 SHA256:Lli48sBdPnI5Zn3EmCvEqlRhQdfdDPjZtQtXnosSg9k";
+
+        #! another expected host key
+        const OtherExpectedHostKey = "SHA256:U8DNdIlOqSDzVezSMQSpsiexzpcRO3Dbe9q5k8aylZ8";
     }
 
     private {
@@ -78,6 +84,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         addTestCase("credential and host key options naming the connection's values are accepted",
             \sameSettingTest());
         addTestCase("an unset key file and known_hosts file of the connection", \unsetFileTest());
+        addTestCase("an unset expected host key of the connection", \unsetExpectedHostKeyTest());
         addTestCase("the connection's default settings are accepted", \defaultSettingTest());
         addTestCase("the connection's key file is given to the poller as its client uses it", \keyfileEnvTest());
         addTestCase("options that tune the poller stay with the caller", \tuningOptionsTest());
@@ -99,6 +106,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
             "host_key_policy": "reject",
             "verify_host_key": True,
             "use_agent": False,
+            "expected_host_key": ExpectedHostKey,
             "keepalive_interval": 30,
         };
     }
@@ -169,6 +177,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
             "host_key_policy": "reject",
             "verify_host_key": True,
             "use_agent": False,
+            "expected_host_key": ExpectedHostKey,
             "path": ("/inbound",),
         };
     }
@@ -248,6 +257,10 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
             "host_key_policy": ("tofu", "tofu-session", "REJECT", 1),
             "verify_host_key": (False, "true", 1),
             "use_agent": (True, "false", 0),
+            # a caller cannot replace the connection's pin, which decides which unknown host key is accepted, nor
+            # remove it
+            "expected_host_key": (OtherExpectedHostKey, "", "SHA256:Lli48sBdPnI5Zn3EmCvEqlRhQdfdDPjZtQtXnosSg9k",
+                1),
         };
         foreach hash<auto> i in (other.pairIterator()) {
             foreach auto v in (i.value) {
@@ -286,6 +299,15 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         # an empty known_hosts file turns off the default known_hosts file: it is not the connection's setting
         checkRefused(conn, {"known_hosts": ""}, "known_hosts");
         checkRefused(conn, {"known_hosts": known_hosts}, "known_hosts");
+    }
+
+    unsetExpectedHostKeyTest() {
+        SftpConnection conn = getConnection(getConnectionOptions() - "expected_host_key");
+        # with no expected host key of the connection, an empty one is the same
+        AbstractDataProvider dp = create(conn, {"expected_host_key": ""});
+        assertEq(NOTHING, getPollerValues(dp).expected_host_key);
+        # a caller cannot add one either: with a pin, an unknown host key is accepted under every policy
+        checkRefused(conn, {"expected_host_key": ExpectedHostKey}, "expected_host_key");
     }
 
     defaultSettingTest() {

@@ -1,0 +1,713 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright 2026 Qore Technologies, s.r.o.
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.0
+%requires sshutil
+%requires Ssh2Connections
+%requires SftpClientDataProvider
+
+%requires FsUtil
+%requires Util
+%requires QUnit
+
+%exec-class Ssh2HostKeyPinTest
+
+#! a host key store with a fixed decision that counts its calls
+class FixedDecisionHostKeyStore inherits SshUtil::AbstractSshHostKeyStore {
+    public {
+        int verify_calls = 0;
+        int accept_calls = 0;
+    }
+
+    private {
+        enum<SshUtil::SshHostKeyDecision> decision;
+    }
+
+    constructor(enum<SshUtil::SshHostKeyDecision> decision) {
+        self.decision = decision;
+    }
+
+    hash<SshUtil::SshHostKeyDecisionInfo> verifyHostKey(hash<auto> ctxt, hash<auto> observed_key) {
+        ++verify_calls;
+        return <SshUtil::SshHostKeyDecisionInfo>{
+            "decision": decision,
+            "observed_key": cast<hash<SshUtil::SshPublicKeyInfo>>(observed_key),
+        };
+    }
+
+    hash<SshUtil::SshHostKeyDecisionInfo> acceptHostKeyIfAbsent(hash<auto> ctxt, hash<auto> observed_key) {
+        ++accept_calls;
+        return <SshUtil::SshHostKeyDecisionInfo>{
+            "decision": SshUtil::SshHostKeyDecision::Added,
+            "observed_key": cast<hash<SshUtil::SshPublicKeyInfo>>(observed_key),
+        };
+    }
+
+    hash<SshUtil::SshHostKeyDecisionInfo> approveHostKey(hash<auto> ctxt, hash<auto> expected_observed_key,
+            hash<auto> record) {
+        return <SshUtil::SshHostKeyDecisionInfo>{
+            "decision": SshUtil::SshHostKeyDecision::Unknown,
+            "observed_key": cast<hash<SshUtil::SshPublicKeyInfo>>(expected_observed_key),
+        };
+    }
+}
+
+#! Tests per-object host key pinning (module-ssh2 issue 135)
+/** Connects to the SSH server of the local host as the other tests in this directory do (the current user at
+    \c localhost with the user's key, or the server given with \c --uri).
+*/
+class Ssh2HostKeyPinTest inherits QUnit::Test {
+    private {
+        string uri;
+        *string privkey;
+        timeout timeout = 30s;
+
+        #! the directory of the test
+        string dir;
+
+        #! the fingerprint and type of the key that the server presents
+        hash<Ssh2HostKeyFingerprintInfo> server_key;
+        #! the raw key blob that the server presents
+        binary server_key_data;
+
+        #! the process-wide defaults at the start of the test, which every case restores
+        bool default_verify;
+        int default_policy;
+        *string default_known_hosts;
+
+        const MyOpts = Opts + {
+            "uri": "uri=s",
+            "privkey": "k,private-key=s",
+        };
+
+        const Policies = (
+            Ssh2HostKeyPolicy::Reject,
+            Ssh2HostKeyPolicy::TrustOnFirstUse,
+            Ssh2HostKeyPolicy::TrustOnFirstUseSession,
+        );
+
+        const KeyTypes = ("ssh-rsa", "ssh-dss", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+            "ssh-ed25519");
+    }
+
+    constructor() : QUnit::Test("Ssh2HostKeyPinTest", "1.0", \ARGV, MyOpts) {
+        uri = m_options.uri ?? shift ARGV ?? sprintf("%s@localhost", getusername());
+        privkey = m_options.privkey ?? getPrivateKeyPath();
+        dir = make_tmp_dir("ssh2-host-key-pin-");
+
+        default_verify = SSH2Base::getDefaultVerifyHostKey();
+        default_policy = SSH2Base::getDefaultHostKeyPolicy();
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        # no case uses the user's known_hosts file
+        SSH2Base::setDefaultKnownHostsFile("");
+
+        addTestCase("the fingerprint is the OpenSSH SHA256 fingerprint of the key", \fingerprintFormatTest());
+        addTestCase("a matching expected host key connects", \matchTest());
+        addTestCase("another host key raises SSH2-HOSTKEY-MISMATCH with the presented key", \mismatchTest());
+        addTestCase("the host key is reported after a connection", \reportTest());
+        addTestCase("a malformed expected host key is refused", \malformedTest());
+        addTestCase("the expected host key with each policy and no known_hosts file", \policyNoKnownHostsTest());
+        addTestCase("the expected host key with each policy and a known_hosts file", \policyKnownHostsTest());
+        addTestCase("the expected host key with verification disabled", \verificationDisabledTest());
+        addTestCase("the expected host key with a host key store", \hostKeyStoreTest());
+        addTestCase("the expected host key takes precedence over the process defaults", \precedenceTest());
+        addTestCase("an SFTP client checks the expected host key", \sftpClientTest());
+        addTestCase("the non-blocking SFTP connection checks the expected host key", \pollOperationTest());
+        addTestCase("the expected_host_key connection option", \connectionOptionTest());
+        addTestCase("the expected_host_key data provider option", \dataProviderOptionTest());
+
+        on_exit {
+            restoreDefaults();
+            SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+            remove_tree(dir);
+        }
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        # the key that the server presents, read without verification
+        SSH2Client sc = getClient();
+        sc.setVerifyHostKey(False);
+        sc.connect(timeout);
+        on_exit sc.disconnect();
+        *hash<Ssh2HostKeyFingerprintInfo> info = sc.getHostKeyInfo();
+        assertEq(Type::Hash, info.type());
+        server_key = info;
+        server_key_data = sc.getHostKey().key_data;
+    }
+
+    setUp() {
+        restoreDefaults();
+    }
+
+    private restoreDefaults() {
+        SSH2Base::setDefaultVerifyHostKey(default_verify);
+        SSH2Base::setDefaultHostKeyPolicy(default_policy);
+    }
+
+    fingerprintFormatTest() {
+        # "SHA256:" and the SHA256 digest of the key blob in base64 without padding
+        string expected = "SHA256:" + regex_subst(make_base64_string(SHA256_bin(server_key_data)), "=+$", "");
+        assertEq(expected, server_key.fingerprint);
+        assertRegex("^SHA256:[A-Za-z0-9+/]{43}$", server_key.fingerprint);
+        assertTrue(inlist(server_key.key_type, KeyTypes), server_key.key_type);
+
+        # the same text as OpenSSH prints for the server's key of that type
+        hash<UrlInfo> url = parse_url("ssh://" + uri);
+        if (system("command -v ssh-keyscan >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1")) {
+            testSkip("ssh-keyscan or ssh-keygen is not available");
+        }
+        string type = server_key.key_type =~ /^ecdsa/ ? "ecdsa" : server_key.key_type.substr(4);
+        string out = backquote(sprintf("ssh-keyscan -t %s -p %d %s 2>/dev/null | ssh-keygen -lf - 2>/dev/null", type,
+            url.port ?? 22, url.host));
+        assertRegex(" " + server_key.fingerprint + " ", out);
+    }
+
+    matchTest() {
+        foreach string expected in (server_key.fingerprint, server_key.key_type + " " + server_key.fingerprint,
+                "  " + server_key.key_type + "\t " + server_key.fingerprint + "\n") {
+            SSH2Client sc = getClient();
+            sc.setExpectedHostKey(expected);
+            # the value is returned without surrounding or repeated white space
+            assertEq(regex_subst(trim(expected), "\\s+", " ", RE_Global), sc.getExpectedHostKey());
+            # the default policy is persistent TOFU, and no known_hosts file is configured
+            assertEq(Ssh2HostKeyPolicy::TrustOnFirstUse, sc.getHostKeyPolicy());
+            assertEq(NOTHING, sc.getKnownHostsFile());
+            sc.connect(timeout);
+            assertTrue(boolean(sc.connected()), expected);
+            assertEq("publickey", sc.getAuthenticatedWith());
+            sc.disconnect();
+        }
+    }
+
+    mismatchTest() {
+        string other_fp = getOtherFingerprint();
+        string kh = dir + "/mismatch_known_hosts";
+        SSH2Client sc = getClient();
+        sc.setKnownHostsFile(kh);
+        sc.setExpectedHostKey(other_fp);
+        hash<ExceptionInfo> ex = connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+        assertRegex("not the expected host key", ex.desc);
+        checkMismatchInfo(ex.arg, "expected-host-key", other_fp, NOTHING);
+        assertFalse(boolean(sc.connected()));
+        # nothing was reported or written: the key was refused before TOFU could record it
+        assertEq(NOTHING, sc.getHostKeyInfo());
+        assertEq(NOTHING, sc.getHostKeyFingerprint());
+        assertFalse(is_file(kh));
+
+        # the right fingerprint with another key type
+        string other_type = server_key.key_type == "ssh-ed25519" ? "ssh-rsa" : "ssh-ed25519";
+        sc = getClient();
+        sc.setExpectedHostKey(other_type + " " + server_key.fingerprint);
+        ex = connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+        checkMismatchInfo(ex.arg, "expected-host-key", server_key.fingerprint, other_type);
+
+        # the right key type with another fingerprint
+        sc = getClient();
+        sc.setExpectedHostKey(server_key.key_type + " " + other_fp);
+        ex = connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+        checkMismatchInfo(ex.arg, "expected-host-key", other_fp, server_key.key_type);
+
+        # a later connection of the same object with the right key succeeds and is reported
+        sc.setExpectedHostKey(server_key.fingerprint);
+        sc.connect(timeout);
+        assertEq(server_key.fingerprint, sc.getHostKeyFingerprint());
+        sc.disconnect();
+    }
+
+    reportTest() {
+        SSH2Client sc = getClient();
+        assertEq(NOTHING, sc.getHostKeyInfo());
+        assertEq(NOTHING, sc.getHostKeyFingerprint());
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUseSession);
+        sc.connect(timeout);
+        assertEq(server_key, sc.getHostKeyInfo());
+        assertEq(server_key.fingerprint, sc.getHostKeyFingerprint());
+        # the key is the one that getHostKey() returns
+        hash<Ssh2HostKeyInfo> hk = sc.getHostKey();
+        assertEq(hk.key_type, sc.getHostKeyInfo().key_type);
+        assertEq(server_key_data, hk.key_data);
+        # it is kept after a disconnect
+        sc.disconnect();
+        assertEq(server_key, sc.getHostKeyInfo());
+        assertEq(server_key.fingerprint, sc.getHostKeyFingerprint());
+        # a failed connection attempt clears it
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        connectFails(sc, "SSH2-HOSTKEY-UNKNOWN");
+        assertEq(NOTHING, sc.getHostKeyInfo());
+
+        # the reported key, stored as the expected key of another object, is accepted (trust on first use per
+        # connection)
+        SSH2Client sc2 = getClient();
+        sc2.setExpectedHostKey(server_key.key_type + " " + server_key.fingerprint);
+        sc2.connect(timeout);
+        assertEq(server_key, sc2.getHostKeyInfo());
+        sc2.disconnect();
+    }
+
+    malformedTest() {
+        string b64 = server_key.fingerprint.substr(7);
+        list<string> bad = (
+            "",
+            "   ",
+            "abc",
+            b64,
+            "sha256:" + b64,
+            "SHA256:",
+            "SHA256:" + b64.substr(1),
+            "SHA256:" + b64 + "A",
+            "SHA256:" + b64 + "=",
+            "SHA256:" + b64.substr(0, 42) + "!",
+            # the last character must leave the two unused bits zero
+            "SHA256:" + b64.substr(0, 42) + "B",
+            "MD5:" + b64,
+            "ED25519 " + server_key.fingerprint,
+            "rsa-sha2-256 " + server_key.fingerprint,
+            "ssh-ed25519 ssh-ed25519 " + server_key.fingerprint,
+            server_key.fingerprint + " comment",
+            "ssh-ed25519 ",
+            "ssh-ed25519\t",
+        );
+        SSH2Client sc = getClient();
+        foreach string v in (bad) {
+            assertThrows("SSH2-HOSTKEY-FINGERPRINT-ERROR", \sc.setExpectedHostKey(), (v,), sprintf("%y", v));
+        }
+        # a refused value leaves the expected key as it was
+        assertEq(NOTHING, sc.getExpectedHostKey());
+        sc.setExpectedHostKey(server_key.fingerprint);
+        assertThrows("SSH2-HOSTKEY-FINGERPRINT-ERROR", \sc.setExpectedHostKey(), ("bad",));
+        assertEq(server_key.fingerprint, sc.getExpectedHostKey());
+        # every key type is accepted
+        foreach string type in (KeyTypes) {
+            sc.setExpectedHostKey(type + " " + server_key.fingerprint);
+            assertEq(type + " " + server_key.fingerprint, sc.getExpectedHostKey());
+        }
+        # NOTHING clears it
+        sc.setExpectedHostKey();
+        assertEq(NOTHING, sc.getExpectedHostKey());
+
+        # it cannot be changed while connected
+        sc.setVerifyHostKey(False);
+        sc.connect(timeout);
+        on_exit sc.disconnect();
+        assertThrows("SSH2-CONNECTED", \sc.setExpectedHostKey(), (server_key.fingerprint,));
+        assertThrows("SSH2-CONNECTED", \sc.setExpectedHostKey(), (NOTHING,));
+    }
+
+    policyNoKnownHostsTest() {
+        foreach enum<Ssh2HostKeyPolicy> policy in (Policies) {
+            # without an expected key, Reject and TrustOnFirstUse refuse an unknown key with no known_hosts file
+            SSH2Client sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            if (policy == Ssh2HostKeyPolicy::Reject) {
+                connectFails(sc, "SSH2-HOSTKEY-UNKNOWN");
+            } else if (policy == Ssh2HostKeyPolicy::TrustOnFirstUse) {
+                connectFails(sc, "SSH2-HOSTKEY-ERROR");
+            } else {
+                sc.connect(timeout);
+                sc.disconnect();
+            }
+
+            # the expected key is accepted under every policy
+            sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setExpectedHostKey(server_key.fingerprint);
+            sc.connect(timeout);
+            assertTrue(boolean(sc.connected()), sprintf("%y", policy));
+            sc.disconnect();
+
+            # and another key is refused under every policy
+            sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setExpectedHostKey(getOtherFingerprint());
+            connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+        }
+    }
+
+    policyKnownHostsTest() {
+        string known = dir + "/known_known_hosts";
+        string wrong = dir + "/wrong_known_hosts";
+        string empty = dir + "/empty_known_hosts";
+        string missing = dir + "/missing_known_hosts";
+        {
+            # a known_hosts file with the server's key
+            SSH2Client sc = getClient();
+            sc.setVerifyHostKey(False);
+            sc.setKnownHostsFile(known);
+            sc.connect(timeout);
+            sc.addKnownHost();
+            sc.disconnect();
+        }
+        # a known_hosts file with another key of the same type for the host
+        binary other_key = server_key_data;
+        other_key = other_key.substr(0, other_key.size() - 1) + binary(chr(other_key[other_key.size() - 1] ^ 1));
+        File f();
+        f.open2(wrong, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        f.printf("%s %s %s\n", parse_url("ssh://" + uri).host, server_key.key_type, make_base64_string(other_key));
+        f.close();
+        f.open2(empty, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        f.close();
+        string known_contents = ReadOnlyFile::readTextFile(known);
+        string wrong_contents = ReadOnlyFile::readTextFile(wrong);
+
+        foreach enum<Ssh2HostKeyPolicy> policy in (Policies) {
+            # the recorded key: accepted, and the file is unchanged
+            SSH2Client sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setKnownHostsFile(known);
+            sc.setExpectedHostKey(server_key.fingerprint);
+            sc.connect(timeout);
+            sc.disconnect();
+            assertEq(known_contents, ReadOnlyFile::readTextFile(known));
+
+            # another key recorded for the host: refused as without an expected key, also with the expected key
+            foreach *string expected in ((NOTHING, server_key.fingerprint)) {
+                sc = getClient();
+                sc.setHostKeyPolicy(policy);
+                sc.setKnownHostsFile(wrong);
+                sc.setExpectedHostKey(expected);
+                hash<ExceptionInfo> ex = connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+                checkMismatchInfo(ex.arg, "known-hosts", expected ? server_key.fingerprint : NOTHING, NOTHING);
+                assertEq(wrong_contents, ReadOnlyFile::readTextFile(wrong));
+            }
+
+            # a key recorded nowhere: accepted for the connection under every policy, and not recorded
+            foreach string file in (empty, missing) {
+                sc = getClient();
+                sc.setHostKeyPolicy(policy);
+                sc.setKnownHostsFile(file);
+                sc.setExpectedHostKey(server_key.fingerprint);
+                sc.connect(timeout);
+                sc.disconnect();
+                if (file == empty) {
+                    assertEq("", ReadOnlyFile::readTextFile(empty), sprintf("%y", policy));
+                } else {
+                    assertFalse(is_file(missing), sprintf("%y", policy));
+                }
+            }
+
+            # another key is refused before the known_hosts file is used
+            sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setKnownHostsFile(missing);
+            sc.setExpectedHostKey(getOtherFingerprint());
+            connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+            assertFalse(is_file(missing));
+        }
+
+        # without an expected key, TOFU records the key: the expected key changes only the case of a pinned key
+        SSH2Client sc = getClient();
+        sc.setKnownHostsFile(missing);
+        sc.connect(timeout);
+        sc.disconnect();
+        assertTrue(is_file(missing));
+    }
+
+    verificationDisabledTest() {
+        string wrong = dir + "/disabled_wrong_known_hosts";
+        File f();
+        f.open2(wrong, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        f.printf("%s ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBhm0g6S5zqN/dWbNsI2IqYn1L6XoEo0iMpo86+4rQ2C\n",
+            parse_url("ssh://" + uri).host);
+        f.close();
+
+        foreach enum<Ssh2HostKeyPolicy> policy in (Policies) {
+            # the expected key is checked when verification is disabled
+            SSH2Client sc = getClient();
+            sc.setVerifyHostKey(False);
+            sc.setHostKeyPolicy(policy);
+            sc.setKnownHostsFile(wrong);
+            sc.setExpectedHostKey(getOtherFingerprint());
+            hash<ExceptionInfo> ex = connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+            checkMismatchInfo(ex.arg, "expected-host-key", getOtherFingerprint(), NOTHING);
+
+            # the known_hosts file is not used when verification is disabled
+            sc.setExpectedHostKey(server_key.fingerprint);
+            sc.connect(timeout);
+            assertEq(server_key, sc.getHostKeyInfo());
+            sc.disconnect();
+        }
+    }
+
+    hostKeyStoreTest() {
+        foreach enum<Ssh2HostKeyPolicy> policy in (Policies) {
+            # a key that the store does not know is accepted as the expected key and not enrolled
+            FixedDecisionHostKeyStore store(SshUtil::SshHostKeyDecision::Unknown);
+            SSH2Client sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setHostKeyStore(store);
+            sc.setExpectedHostKey(server_key.fingerprint);
+            sc.connect(timeout);
+            sc.disconnect();
+            assertEq(1, store.verify_calls);
+            assertEq(0, store.accept_calls);
+
+            # without the expected key, the policy decides
+            store = new FixedDecisionHostKeyStore(SshUtil::SshHostKeyDecision::Unknown);
+            sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setHostKeyStore(store);
+            if (policy == Ssh2HostKeyPolicy::Reject) {
+                connectFails(sc, "SSH2-HOSTKEY-UNKNOWN");
+                assertEq(0, store.accept_calls);
+            } else {
+                sc.connect(timeout);
+                sc.disconnect();
+                assertEq(1, store.accept_calls);
+            }
+
+            # a key that the store refuses is refused with the expected key too
+            foreach enum<SshUtil::SshHostKeyDecision> decision in (SshUtil::SshHostKeyDecision::Mismatch,
+                    SshUtil::SshHostKeyDecision::Revoked) {
+                store = new FixedDecisionHostKeyStore(decision);
+                sc = getClient();
+                sc.setHostKeyPolicy(policy);
+                sc.setHostKeyStore(store);
+                sc.setExpectedHostKey(server_key.fingerprint);
+                connectFails(sc, decision == SshUtil::SshHostKeyDecision::Mismatch
+                    ? "SSH2-HOSTKEY-MISMATCH" : "SSH2-HOSTKEY-REVOKED");
+            }
+
+            # another key is refused before the store is called
+            store = new FixedDecisionHostKeyStore(SshUtil::SshHostKeyDecision::Matched);
+            sc = getClient();
+            sc.setHostKeyPolicy(policy);
+            sc.setHostKeyStore(store);
+            sc.setExpectedHostKey(getOtherFingerprint());
+            connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+            assertEq(0, store.verify_calls);
+        }
+    }
+
+    precedenceTest() {
+        # the strictest process defaults: verification, Reject and no known_hosts file
+        SSH2Base::setDefaultVerifyHostKey(True);
+        SSH2Base::setDefaultHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        SSH2Client sc = getClient();
+        connectFails(sc, "SSH2-HOSTKEY-UNKNOWN");
+        # the object's expected key decides for the unknown key
+        sc.setExpectedHostKey(server_key.fingerprint);
+        sc.connect(timeout);
+        sc.disconnect();
+
+        # the most permissive process defaults: no verification
+        SSH2Base::setDefaultVerifyHostKey(False);
+        SSH2Base::setDefaultHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUseSession);
+        sc = getClient();
+        sc.connect(timeout);
+        sc.disconnect();
+        # the object's expected key still refuses another key
+        sc.setExpectedHostKey(getOtherFingerprint());
+        connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+
+        # a per-object setting overrides the defaults as before: with verification enabled on the object, its own
+        # policy applies to unpinned keys
+        sc = getClient();
+        sc.setVerifyHostKey(True);
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        connectFails(sc, "SSH2-HOSTKEY-UNKNOWN");
+    }
+
+    sftpClientTest() {
+        SFTPClient sc = getSftpClient();
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        sc.setExpectedHostKey(server_key.key_type + " " + server_key.fingerprint);
+        sc.connect(timeout);
+        assertEq(server_key, sc.getHostKeyInfo());
+        assertEq(Type::List, sc.listFull(".", timeout).type());
+        sc.disconnect();
+
+        sc = getSftpClient();
+        sc.setExpectedHostKey(getOtherFingerprint());
+        hash<ExceptionInfo> ex = connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+        checkMismatchInfo(ex.arg, "expected-host-key", getOtherFingerprint(), NOTHING);
+    }
+
+    pollOperationTest() {
+        string fn = dir + "/poll_file.txt";
+        File f();
+        f.open2(fn, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        f.write("pinned");
+        f.close();
+
+        SFTPClient sc = getSftpClient();
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        sc.setExpectedHostKey(server_key.fingerprint);
+        assertEq(binary("pinned"), runPoller(sc.startPollGetFile(fn)));
+        assertEq(server_key, sc.getHostKeyInfo());
+        sc.disconnect();
+
+        sc = getSftpClient();
+        sc.setExpectedHostKey(getOtherFingerprint());
+        try {
+            runPoller(sc.startPollGetFile(fn));
+            fail("the poll operation must refuse another host key");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("SSH2-HOSTKEY-MISMATCH", ex.err, ex.desc);
+            checkMismatchInfo(ex.arg, "expected-host-key", getOtherFingerprint(), NOTHING);
+        }
+        assertEq(NOTHING, sc.getHostKeyInfo());
+    }
+
+    connectionOptionTest() {
+        hash<UrlInfo> url = parse_url("ssh://" + uri);
+        string user = url.username ?? getusername();
+        string host = url.host;
+        if (url.port) {
+            host += ":" + url.port;
+        }
+        hash<auto> base = {"known_hosts": "", "host_key_policy": "reject", "use_agent": False};
+        if (privkey) {
+            base.keyfile = privkey;
+        }
+        string pin = server_key.key_type + " " + server_key.fingerprint;
+
+        # the option is in the connection schemes
+        assertEq("string", Ssh2ClientConnection::ConnectionScheme.options.expected_host_key.type);
+        assertEq("string", SftpConnection::ConnectionScheme.options.expected_host_key.type);
+
+        foreach string scheme in ("ssh2", "sftp") {
+            string curl = sprintf("%s://%s@%s", scheme, user, host);
+            AbstractConnection conn = scheme == "ssh2"
+                ? new Ssh2ClientConnection("pin-test", "test", curl, {}, base + {"expected_host_key": pin})
+                : new SftpConnection("pin-test", "test", curl, {}, base + {"expected_host_key": pin});
+            SSH2Base client = conn.get();
+            assertTrue(boolean(client.connected()), scheme);
+            assertEq(pin, client.getExpectedHostKey());
+            assertEq(server_key, client.getHostKeyInfo());
+            client.disconnect();
+
+            # without the option, the connection's Reject policy refuses the unknown key
+            conn = scheme == "ssh2"
+                ? new Ssh2ClientConnection("pin-test", "test", curl, {}, base)
+                : new SftpConnection("pin-test", "test", curl, {}, base);
+            assertThrows("SSH2-HOSTKEY-UNKNOWN", \conn.get());
+            # an empty value sets no expected key
+            conn = scheme == "ssh2"
+                ? new Ssh2ClientConnection("pin-test", "test", curl, {}, base + {"expected_host_key": ""})
+                : new SftpConnection("pin-test", "test", curl, {}, base + {"expected_host_key": ""});
+            assertEq(NOTHING, cast<SSH2Base>(conn.get(False)).getExpectedHostKey());
+
+            # another key
+            conn = scheme == "ssh2"
+                ? new Ssh2ClientConnection("pin-test", "test", curl, {}, base
+                    + {"expected_host_key": getOtherFingerprint()})
+                : new SftpConnection("pin-test", "test", curl, {}, base
+                    + {"expected_host_key": getOtherFingerprint()});
+            assertThrows("SSH2-HOSTKEY-MISMATCH", \conn.get());
+
+            # a malformed value
+            conn = scheme == "ssh2"
+                ? new Ssh2ClientConnection("pin-test", "test", curl, {}, base + {"expected_host_key": "bad"})
+                : new SftpConnection("pin-test", "test", curl, {}, base + {"expected_host_key": "bad"});
+            assertThrows("SSH2-HOSTKEY-FINGERPRINT-ERROR", \conn.get(), False);
+        }
+    }
+
+    dataProviderOptionTest() {
+        hash<UrlInfo> url = parse_url("ssh://" + uri);
+        string surl = sprintf("sftp://%s@%s", url.username ?? getusername(), url.host);
+        if (url.port) {
+            surl += ":" + url.port;
+        }
+        hash<auto> opts = {"url": surl, "known_hosts": "", "host_key_policy": "reject", "use_agent": False};
+        if (privkey) {
+            opts.keyfile = privkey;
+        }
+        assertEq(Type::Hash, SftpClientDataProvider::ConstructorOptions.expected_host_key.type());
+
+        SFTPClient sc = SftpClientDataProvider::getSftpClientConnection(opts + {"expected_host_key":
+            server_key.fingerprint});
+        assertEq(server_key.fingerprint, sc.getExpectedHostKey());
+        sc.connect(timeout);
+        sc.disconnect();
+
+        sc = SftpClientDataProvider::getSftpClientConnection(opts + {"expected_host_key": getOtherFingerprint()});
+        connectFails(sc, "SSH2-HOSTKEY-MISMATCH");
+
+        assertThrows("SSH2-HOSTKEY-FINGERPRINT-ERROR", \SftpClientDataProvider::getSftpClientConnection(),
+            opts + {"expected_host_key": "SHA256:x"});
+    }
+
+    #! checks the Ssh2HostKeyMismatchInfo hash of an SSH2-HOSTKEY-MISMATCH exception
+    private checkMismatchInfo(auto arg, string source, *string expected_fp, *string expected_type) {
+        assertEq("hash<Ssh2HostKeyMismatchInfo>", arg.fullType());
+        hash<UrlInfo> url = parse_url("ssh://" + uri);
+        assertEq(url.host, arg.host);
+        assertEq(url.port ?? 22, arg.port);
+        assertEq(source, arg.source);
+        # the presented key
+        assertEq(server_key.fingerprint, arg.fingerprint);
+        assertEq(server_key.key_type, arg.key_type);
+        assertEq(expected_fp, arg.expected_fingerprint);
+        assertEq(expected_type, arg.expected_key_type);
+    }
+
+    #! connects and returns the exception, which must have the given error
+    private hash<ExceptionInfo> connectFails(SSH2Base sc, string err) {
+        try {
+            sc.connect(timeout);
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq(err, ex.err, ex.desc);
+            assertFalse(boolean(sc.connected()));
+            return ex;
+        }
+        fail(sprintf("the connection must fail with %s", err));
+    }
+
+    #! returns a valid fingerprint that is not the server's
+    private string getOtherFingerprint() {
+        return "SHA256:" + regex_subst(make_base64_string(SHA256_bin("not the server's host key")), "=+$", "");
+    }
+
+    #! drives a poll operation to completion and returns its output
+    private auto runPoller(AbstractPollOperation op) {
+        date start = now_us();
+        while (!op.goalReached()) {
+            if ((now_us() - start) > timeout) {
+                throw "POLL-TIMEOUT", sprintf("poll operation timed out in state %y", op.getState());
+            }
+            *hash<SocketPollInfo> pi = op.continuePoll();
+            if (!pi) {
+                break;
+            }
+            Socket::poll((pi,), timeout);
+        }
+        return op.getOutput();
+    }
+
+    private SSH2Client getClient() {
+        SSH2Client sc(uri);
+        if (privkey) {
+            sc.setKeys(privkey);
+        }
+        sc.setUseAgent(False);
+        return sc;
+    }
+
+    private SFTPClient getSftpClient() {
+        SFTPClient sc(uri);
+        if (privkey) {
+            sc.setKeys(privkey);
+        }
+        sc.setUseAgent(False);
+        return sc;
+    }
+
+    private *string getPrivateKeyPath() {
+        if (PlatformOS == "Windows") {
+            return NOTHING;
+        }
+        string sshdir = ENV.HOME + "/.ssh";
+        foreach string f in (("id_rsa", "id_dsa")) {
+            if (is_file(sshdir + "/" + f)) {
+                return sshdir + "/" + f;
+            }
+        }
+        return NOTHING;
+    }
+}
