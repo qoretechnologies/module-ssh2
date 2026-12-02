@@ -133,6 +133,17 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
                 "desc": "Enable host key verification against the known_hosts file",
                 "default_value": True,
             },
+            "expected_host_key": <DataProviderOptionInfo>{
+                "display_name": "Expected host key",
+                "short_desc": "The SHA256 fingerprint of the server's host key",
+                "type": AbstractDataProviderTypeMap."string",
+                "desc": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen "
+                    "-l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key "
+                    "type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, "
+                    "whether or not host key verification is enabled, and a key that is not recorded for the host "
+                    "is accepted for the connection under every host key policy without being recorded; an empty "
+                    "value sets no expected host key",
+            },
             "use_agent": <DataProviderOptionInfo>{
                 "display_name": "Use SSH agent",
                 "short_desc": "Enable SSH agent authentication",
@@ -227,6 +238,9 @@ public class SftpClientDataProvider inherits AbstractDataProvider {
         }
         if (exists options.verify_host_key) {
             sftp.setVerifyHostKey(options.verify_host_key);
+        }
+        if (options.expected_host_key.val()) {
+            sftp.setExpectedHostKey(options.expected_host_key);
         }
         if (exists options.use_agent) {
             sftp.setUseAgent(options.use_agent);

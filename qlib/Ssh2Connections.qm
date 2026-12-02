@@ -75,6 +75,16 @@ module Ssh2Connections {
     <tt>~/.ssh/known_hosts</tt>. An empty string disables the path for this connection.
     See @ref host_key_verification_bp for policy behavior and @ref embedding_multitenant for process defaults.
 
+    The <tt>expected_host_key</tt> option pins the connection to one host key without a known_hosts file: an
+    OpenSSH SHA256 fingerprint as printed by <tt>ssh-keygen -l</tt>, optionally preceded by the key type
+    (ex: <tt>ssh-ed25519 SHA256:...</tt>).  The connection's client then accepts only that key, under every
+    <tt>host_key_policy</tt> and process default, and raises \c SSH2-HOSTKEY-MISMATCH for any other key; see
+    @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "SSH2Base::setExpectedHostKey()" and
+    @ref host_key_pinning_bp.  After a connection, the client's
+    @ref Qore::SSH2::SSH2Base::getHostKeyInfo() "getHostKeyInfo()" returns the fingerprint and type of the key that
+    the server presented, which can be stored as the connection's <tt>expected_host_key</tt> (trust on first use per
+    connection).
+
     @section ssh2connectionssubtypetarget Data Provider Subtypes Use the Connection's Target and Checks
 
     The \c "sftppoller" data provider of an @ref Ssh2Connections::SftpConnection "SftpConnection" polls the
@@ -83,8 +93,9 @@ module Ssh2Connections {
     - \c url: the connection's scheme, host, port and directory, where scheme and host names are compared without
       regard to case, a missing port is the default SSH port 22, empty and \c "." path segments and a trailing
       \c "/" are ignored, and a user name or password, if given, must be the connection's
-    - \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key and \c use_agent: the connection's
-      setting, with the same base type; an empty \c keyfile is accepted if the connection has no key file
+    - \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key, \c use_agent and
+      \c expected_host_key: the connection's setting, with the same base type; an empty \c keyfile or
+      \c expected_host_key is accepted if the connection has none
 
     Any other value raises \c DATA-PROVIDER-ERROR, which names the connection with its URL without the password and
     the option, but not the option's value; the data provider is always created with the connection's values.  The
@@ -101,6 +112,9 @@ module Ssh2Connections {
 /** @page ssh2connectionsreleasenotes Ssh2Connections Release Notes
 
     @section ssh2connections_v2_0 Ssh2Connections v2.0
+    - added the \c expected_host_key connection option, which pins a connection to one SSH host key without a
+      known_hosts file; the \c "sftppoller" data provider of an @ref Ssh2Connections::SftpConnection "SftpConnection"
+      uses the connection's value (see @ref ssh2connectionshostkeys; <a href="https://github.com/qoretechnologies/module-ssh2/issues/135">issue 135</a>)
     - the connection option names are in sentence case
       (<a href="https://github.com/qoretechnologies/qore/issues/7749">issue 7749</a>)
     - the \c "sftppoller" data provider of an @ref Ssh2Connections::SftpConnection "SftpConnection" uses the
@@ -327,6 +341,17 @@ public class Ssh2ClientConnection inherits AbstractSsh2Connection {
                         "QORE_SSH2_DEFAULT_VERIFY_HOST_KEY environment variable",
                     "default_value": True,
                 },
+                "expected_host_key": <ConnectionOptionInfo>{
+                    "display_name": "Expected host key",
+                    "short_desc": "The SHA256 fingerprint of the server's host key",
+                    "type": "string",
+                    "desc": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen "
+                        "-l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key "
+                        "type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, "
+                        "whether or not host key verification is enabled, and a key that is not recorded for the host "
+                        "is accepted for the connection under every host key policy without being recorded; an empty "
+                        "value sets no expected host key",
+                },
                 "use_agent": <ConnectionOptionInfo>{
                     "display_name": "Use SSH agent",
                     "short_desc": "Enable SSH agent authentication",
@@ -408,6 +433,9 @@ public class Ssh2ClientConnection inherits AbstractSsh2Connection {
         if (exists opts.verify_host_key) {
             sc.setVerifyHostKey(opts.verify_host_key);
         }
+        if (opts.expected_host_key.val()) {
+            sc.setExpectedHostKey(opts.expected_host_key);
+        }
         if (exists opts.use_agent) {
             sc.setUseAgent(opts.use_agent);
         }
@@ -446,8 +474,8 @@ public class Ssh2ClientConnection inherits AbstractSsh2Connection {
     names the connection's scheme, host, port and directory (scheme and host names are compared without regard to
     case, a missing port is the default SSH port 22, and empty and \c "." path segments and a trailing \c "/" are
     ignored) and gives no user name or password other than the connection's, a \c "keyfile", \c "known_hosts",
-    \c "host_key_policy", \c "verify_host_key" or \c "use_agent" constructor option only if it is the connection's
-    setting, and any other value raises \c DATA-PROVIDER-ERROR; a caller that needs another server, directory, login,
+    \c "host_key_policy", \c "verify_host_key", \c "use_agent" or \c "expected_host_key" constructor option only if
+    it is the connection's setting, and any other value raises \c DATA-PROVIDER-ERROR; a caller that needs another server, directory, login,
     key or host key check uses a connection with it
 */
 public class SftpConnection inherits AbstractSsh2Connection {
@@ -481,7 +509,7 @@ public class SftpConnection inherits AbstractSsh2Connection {
         /** The connection's values for them always win (module-ssh2 issue 133)
         */
         const SubtypeTargetOptions = ("url", "keyfile", "known_hosts", "host_key_policy", "verify_host_key",
-            "use_agent");
+            "use_agent", "expected_host_key");
 
         #! The default SSH port
         const DefaultPort = 22;
@@ -576,8 +604,8 @@ public class SftpConnection inherits AbstractSsh2Connection {
         connection's URL, key and host key checks
 
         @throw DATA-PROVIDER-ERROR this object does not support the data provider API or the given subtype is not
-        valid; the \c "url", \c "keyfile", \c "known_hosts", \c "host_key_policy", \c "verify_host_key" or
-        \c "use_agent" constructor option names another server, directory, login, key or host key check than the
+        valid; the \c "url", \c "keyfile", \c "known_hosts", \c "host_key_policy", \c "verify_host_key",
+        \c "use_agent" or \c "expected_host_key" constructor option names another server, directory, login, key or host key check than the
         connection's
         @throw PERMISSION-DENIED a \c "keyfile", \c "known_hosts" or \c "local_dir" constructor option is given by
         code restricted from the \c FILESYSTEM functional domain that the connection was lent to
@@ -630,6 +658,7 @@ public class SftpConnection inherits AbstractSsh2Connection {
             "host_key_policy": self.opts.host_key_policy,
             "verify_host_key": self.opts.verify_host_key,
             "use_agent": self.opts.use_agent,
+            "expected_host_key": self.opts.expected_host_key,
         };
     }
 
@@ -647,8 +676,8 @@ public class SftpConnection inherits AbstractSsh2Connection {
             # the base type of the value must be the connection's, so that no conversion can make another value
             # equal; an option's default value can be an enum value, which has the base type string
             if (exists conn_value ? (v.typeCode() == conn_value.typeCode() && v == conn_value)
-                # with no key file of the connection, an empty key file is no key file either
-                : (key == "keyfile" && v === "")) {
+                # with no key file or expected host key of the connection, an empty value is none either
+                : ((key == "keyfile" || key == "expected_host_key") && v === "")) {
                 continue;
             }
             throwSubtypeTargetError(subtype, key);
@@ -763,6 +792,9 @@ public class SftpConnection inherits AbstractSsh2Connection {
         }
         if (exists opts.verify_host_key) {
             sc.setVerifyHostKey(opts.verify_host_key);
+        }
+        if (opts.expected_host_key.val()) {
+            sc.setExpectedHostKey(opts.expected_host_key);
         }
         if (exists opts.use_agent) {
             sc.setUseAgent(opts.use_agent);

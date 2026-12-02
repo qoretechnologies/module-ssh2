@@ -23,6 +23,18 @@
           "source": "SSH Connection",
           "message": "SSH 연결"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "서버의 예상 호스트 키: `ssh-keygen -l`이 출력하는 OpenSSH SHA256 지문(`SHA256:`과 패딩 없는 base64 다이제스트)이며, 앞에 키 유형과 공백을 붙일 수 있습니다(예: `ssh-ed25519 SHA256:...`). 설정하면 호스트 키 검증 사용 여부와 관계없이 이 호스트 키만 허용되며, 호스트에 대해 기록되지 않은 키는 모든 호스트 키 정책에서 기록되지 않고 해당 연결에 대해서만 허용됩니다. 빈 값은 예상 호스트 키를 설정하지 않습니다"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "예상 호스트 키"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "서버 호스트 키의 SHA256 지문"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
           "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
           "message": "호스트 키 검증을 위한 OpenSSH known_hosts 파일 경로; 경로에 환경 변수를 '$' 접두사로 포함할 수 있음; 빈 문자열로 설정 시 known_hosts 파일이 구성되지 않음; 설정되지 않으면 ssh2 모듈의 기본값이 적용됨(일반적으로 임베딩된 애플리케이션이 모듈 기본값을 변경하거나 비활성화하지 않은 경우 사용자 홈 디렉터리의 ~/.ssh/known_hosts 파일)"

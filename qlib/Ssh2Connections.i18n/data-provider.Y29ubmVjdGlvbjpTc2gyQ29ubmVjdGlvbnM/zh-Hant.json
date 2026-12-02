@@ -23,6 +23,18 @@
           "source": "SSH Connection",
           "message": "SSH 連接"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "伺服器的預期主機金鑰：`ssh-keygen -l` 所顯示的 OpenSSH SHA256 指紋（`SHA256:` 加上不含填補的 base64 摘要），前面可加上金鑰類型與空白（例如 `ssh-ed25519 SHA256:...`）；設定後，無論是否啟用主機金鑰驗證，都只接受此主機金鑰，而未針對該主機記錄的金鑰在任何主機金鑰原則下都只對此連線接受且不會被記錄；空值則不設定預期主機金鑰"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "預期主機金鑰"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "伺服器主機金鑰的 SHA256 指紋"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
           "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
           "message": "用於主機金鑰驗證的 OpenSSH known_hosts 檔案路徑；路徑中可使用 '$' 前綴環境變數；若設定為空字串，則不配置 known_hosts 檔案；若未設定，則使用 ssh2 模組的預設值（通常為本機使用者的 ~/.ssh/known_hosts 檔案，除非嵌入式應用程式已變更或停用模組預設值）"

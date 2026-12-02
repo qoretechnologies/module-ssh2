@@ -232,6 +232,8 @@ module SftpClientDataProvider {
 /** @page sftpclientdataproviderreleasenotes SftpClientDataProvider Release Notes
 
     @section sftpclientdataprovider_v2_1 SftpClientDataProvider v2.1
+    - added the \c expected_host_key constructor option, which pins the provider's client to one SSH host key (see
+      @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "SSH2Base::setExpectedHostKey()"; <a href="https://github.com/qoretechnologies/module-ssh2/issues/135">issue 135</a>)
     - the \c keyfile constructor option is refused with \c PERMISSION-DENIED when the code that creates the provider
       is restricted from the file system, and the \c location of the \c get-file-location and
       \c create-file-location actions is refused when the calling code is restricted from a functional domain of the

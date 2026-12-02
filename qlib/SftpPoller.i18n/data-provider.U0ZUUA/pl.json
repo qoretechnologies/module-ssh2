@@ -323,6 +323,18 @@
           "source": "Enable host key verification against the known_hosts file",
           "message": "Włącz weryfikację klucza hosta względem pliku known_hosts"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "Oczekiwany klucz hosta"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "Odcisk SHA256 klucza hosta serwera"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "Oczekiwany klucz hosta serwera: odcisk OpenSSH SHA256 w postaci wypisywanej przez `ssh-keygen -l` (`SHA256:` i skrót w base64 bez dopełnienia), opcjonalnie poprzedzony typem klucza i spacją (np. `ssh-ed25519 SHA256:...`); jeśli jest ustawiony, akceptowany jest tylko ten klucz hosta, niezależnie od tego, czy weryfikacja kluczy hosta jest włączona, a klucz niezapisany dla hosta jest akceptowany dla połączenia przy każdej zasadzie kluczy hosta bez zapisywania go; pusta wartość nie ustawia oczekiwanego klucza hosta"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.display_name": {
           "source": "Use SSH agent",
           "message": "Użyj agenta SSH"

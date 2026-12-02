@@ -23,6 +23,18 @@
           "source": "SSH Connection",
           "message": "Підключення до SSH"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
+          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
+          "message": "Очікуваний ключ хоста сервера: відбиток OpenSSH SHA256 у вигляді, який виводить `ssh-keygen -l` (`SHA256:` і геш у base64 без доповнення), за бажанням з попереднім типом ключа та пробілом (напр. `ssh-ed25519 SHA256:...`); якщо його задано, приймається лише цей ключ хоста незалежно від того, чи ввімкнено перевірку ключів хоста, а ключ, не записаний для хоста, приймається для з'єднання за будь-якої політики ключів хоста без запису; порожнє значення не задає очікуваного ключа хоста"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
+          "source": "Expected host key",
+          "message": "Очікуваний ключ хоста"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
+          "source": "The SHA256 fingerprint of the server's host key",
+          "message": "Відбиток SHA256 ключа хоста сервера"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
           "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
           "message": "Шлях до файлу known_hosts OpenSSH для перевірки ключів хоста; змінні середовища можуть мати префікс '$' у шляху; якщо встановлено порожній рядок, файл known_hosts не конфігурується; якщо не встановлено, застосовується значення за замовчуванням модуля ssh2 (зазвичай файл ~/.ssh/known_hosts користувача, якщо вкладене застосування не змінило або не вимкнуло значення за замовчуванням)"
