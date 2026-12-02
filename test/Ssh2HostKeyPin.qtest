@@ -166,7 +166,9 @@ class Ssh2HostKeyPinTest inherits QUnit::Test {
             : (server_key.key_type == "ssh-dss" ? "dsa" : server_key.key_type.substr(4));
         string out = backquote(sprintf("ssh-keyscan -t %s -p %d %s 2>/dev/null | ssh-keygen -lf - 2>/dev/null", type,
             url.port ?? 22, url.host));
-        assertRegex(" " + server_key.fingerprint + " ", out);
+        # the fingerprint is compared as text: its base64 characters "+" and "/" are not literal in a regular expression
+        *string printed = (out =~ x/^[0-9]+ (SHA256:[^ ]+) /m)[0];
+        assertEq(server_key.fingerprint, printed, out);
     }
 
     matchTest() {
