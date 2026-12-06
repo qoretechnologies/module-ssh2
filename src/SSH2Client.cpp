@@ -961,7 +961,7 @@ const char *SSH2Client::getUser() {
     return sshuser.c_str();
 }
 
-int SSH2Client::setPassword(const char *pwd) {
+int SSH2Client::setPassword(const char *pwd, bool from_restricted) {
     AutoLocker al(m);
 
     if (sshSessionActiveUnlocked()) {
@@ -969,6 +969,7 @@ int SSH2Client::setPassword(const char *pwd) {
     }
 
     sshpass = pwd;
+    password_from_restricted = from_restricted;
     return 0;
 }
 
@@ -992,7 +993,7 @@ int SSH2Client::setKnownHostsFile(const char* path, ExceptionSink* xsink) {
     return 0;
 }
 
-int SSH2Client::setKeys(const char *priv, const char *pub, ExceptionSink* xsink) {
+int SSH2Client::setKeys(const char *priv, const char *pub, bool from_restricted, ExceptionSink* xsink) {
     AutoLocker al(m);
 
     if (sshSessionActiveUnlocked()) {
@@ -1005,6 +1006,7 @@ int SSH2Client::setKeys(const char *priv, const char *pub, ExceptionSink* xsink)
     sshkeys_pub.clear();
     explicit_key_files = false;
     auto_key_files = false;
+    key_files_from_restricted = from_restricted;
 
     // if the strings are null then ignore
     if (priv && strlen(priv)) {
@@ -1291,10 +1293,15 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
     bool keyboard_available = !sshpass.empty() && userauthlist && strstr(userauthlist, "keyboard-interactive");
 
     // the passphrase used with in-memory keys; the key passphrase takes precedence over the
-    // connection password
+    // connection password, which is used only if neither it nor the keys were set by code that may not read the
+    // client's secrets (qore#8585)
     const char* key_data_passphrase = sshkeys_passphrase.empty()
-        ? (sshpass.empty() ? "" : sshpass.c_str())
+        ? passwordPassphraseUnlocked(key_data_from_restricted)
         : sshkeys_passphrase.c_str();
+    // the passphrase used with key files: the connection password, with the same rule; the default keys of the
+    // process user are found by the constructor, not set by the caller, so only the password's setter counts for them
+    // (code that may read them may also read the files)
+    const char* key_file_passphrase = passwordPassphraseUnlocked(key_files_from_restricted);
 
     if (provider_configured) {
         if (client_auth_order == SSH2_CLIENT_AUTH_PROVIDER_FIRST) {
@@ -1307,7 +1314,7 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
         }
         if (explicit_file_keys_available) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PUBKEY_FILE, sshkeys_pub.c_str(),
-                sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), sshpass.c_str()));
+                sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), key_file_passphrase));
         }
         if (client_auth_order != SSH2_CLIENT_AUTH_PROVIDER_FIRST) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PROVIDER));
@@ -1317,7 +1324,7 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
         }
         if (fallback_default_keys_allowed && default_file_keys_available) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PUBKEY_FILE, sshkeys_pub.c_str(),
-                sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), sshpass.c_str()));
+                sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), key_file_passphrase));
         }
     } else {
         if (use_agent && publickey_auth_available) {
@@ -1330,7 +1337,7 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
         }
         if (publickey_auth_available && !sshkeys_priv.empty() && !sshkeys_pub.empty()) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PUBKEY_FILE, sshkeys_pub.c_str(),
-                sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), sshpass.c_str()));
+                sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), key_file_passphrase));
         }
     }
 
@@ -1522,7 +1529,7 @@ int SSH2Client::resolveProviderCandidateUnlocked(const QoreListNode* candidates,
             return -1;
         }
         plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PUBKEY_FILE, nullptr, 0, path.c_str(), path.size(),
-            sshpass.c_str()));
+            passwordPassphraseUnlocked(provider_from_restricted)));
         return 0;
     }
 
@@ -1597,7 +1604,7 @@ int SSH2Client::resolveProviderCandidateUnlocked(const QoreListNode* candidates,
             return -1;
         }
         plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PUBKEY_FILE, nullptr, 0, path.c_str(), path.size(),
-            sshpass.c_str()));
+            passwordPassphraseUnlocked(provider_from_restricted)));
         return 0;
     }
 

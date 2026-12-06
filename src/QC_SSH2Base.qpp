@@ -28,6 +28,24 @@
 #include "QC_SSH2Base.h"
 #include "SSH2Client.h"
 
+// returns true if the code that called the running method sets a credential of the client for code that may not
+// read the client's secrets (qore#8585): a password, key or client identity provider that such code sets is not
+// combined with a password or key that other code set (see SSH2Client::buildAuthPlanUnlocked())
+static bool ssh2_setter_restricted(const QoreObject* self) {
+    // the code of the Program that created the client configures it: for example, the code of a connection that
+    // creates a client for the restricted code that it serves sets the connection's own credentials
+    if (getProgram() == self->getProgram()) {
+        return false;
+    }
+    // otherwise the rule of qore_check_secret_read(), as for getPassword(), without its exception
+    ExceptionSink xsink;
+    if (qore_check_secret_read(self, "the client's secrets", &xsink)) {
+        xsink.clear();
+        return true;
+    }
+    return false;
+}
+
 #ifndef _QORE_HAS_SOCKET_PERF_API
 static AbstractQoreNode *missing_method_error(const char *meth, const char *qv, ExceptionSink *xsink) {
    xsink->raiseException("MISSING-FEATURE-ERROR", "the %s() method is not available on this build; to use thie method compile the ssh2 module with Qore v%s of higher and reinstall", meth, qv);
@@ -88,6 +106,21 @@ enum Qore::SSH2::Ssh2ClientIdentityFallbackPolicy : int {
     and as the I/O object of an operation submitted to the @ref Qore::AsyncIoController "AsyncIoController", which
     keeps the descriptor of the connection open while it waits on it, so a disconnect from another thread meanwhile
     cannot let another file or socket reuse the descriptor number
+
+    @par Secrets
+    The password, the client identity provider and the host key store of a client are read only by code that may read
+    the client's secrets (see @ref Qore::SandboxManager::isSecretReadAllowed() "SandboxManager::isSecretReadAllowed()"):
+    code that is not restricted or sandboxed, and code whose %Program created the client; other code gets a
+    \c SENSITIVE-MEMBER-ACCESS exception.
+    @par
+    The password is used as the passphrase of a key that has no passphrase of its own (a key file, in-memory keys or a
+    key file given by a client identity provider) only if the password and the key, or the provider that gives the
+    key, were all set by trusted code: code that may read the client's secrets, or the code of the %Program that
+    created the client (for example, the code of a connection that creates a client for restricted code and sets the
+    connection's own credentials on it).  Other code gives the passphrase of an encrypted key with the key
+    (@ref Qore::SSH2::SSH2Base::setKeysFromData() "SSH2Base::setKeysFromData()"); a key file that it sets with
+    @ref Qore::SSH2::SSH2Base::setKeys() "SSH2Base::setKeys()" or that its provider gives is used without a
+    passphrase, and a password that it sets is not used as the passphrase of any key
 
     @since ssh2 2.0 implements @ref Qore::AbstractPollableIoObjectBase "AbstractPollableIoObjectBase"
  */
@@ -152,9 +185,12 @@ nothing SSH2Base::setUser(string user) [flags=NAMED_ARGS] {
     @param password the password to use for the next connection
 
     @throw SSH2-CONNECTED this method cannot be called when a connection is established
+
+    @note the password is the passphrase of keys without a passphrase of their own only if it and the keys were set by
+    trusted code (see "Secrets" in @ref Qore::SSH2::SSH2Base "SSH2Base")
  */
 nothing SSH2Base::setPassword(string password) [flags=NAMED_ARGS] {
-   if (myself->setPassword(password->getBuffer()))
+   if (myself->setPassword(password->getBuffer(), ssh2_setter_restricted(self)))
       xsink->raiseException(SSH2_CONNECTED, "usage of SSH2Base::setPassword() is not allowed when connected");
 }
 
@@ -171,9 +207,12 @@ nothing SSH2Base::setPassword(string password) [flags=NAMED_ARGS] {
     @note
     - both keys must be present (private and public) and readable in order for key-based authentication to work
     - if the keys are not valid no exception is thrown here, however key-based authentication will fail with am error like: \c "SSH2CLIENT-AUTH-ERROR: No proper authentication method found" (the same or similar error can be raised when the server does not accept otherwise valid keys)
+    - the password of the client is the passphrase of the private key only if the keys and the password were set by
+      trusted code (see "Secrets" in @ref Qore::SSH2::SSH2Base "SSH2Base")
  */
 nothing SSH2Base::setKeys(string private_key, *string public_key) [dom=FILESYSTEM;flags=NAMED_ARGS] {
-   myself->setKeys(private_key->getBuffer(), public_key ? public_key->getBuffer() : 0, xsink);
+   myself->setKeys(private_key->getBuffer(), public_key ? public_key->getBuffer() : 0,
+       ssh2_setter_restricted(self), xsink);
 }
 
 //! returns @ref Qore::True "True" if the session is connected, @ref Qore::False "False" if not
@@ -634,10 +673,13 @@ nothing SSH2Base::setExpectedHostKey(*string expected) [flags=NAMED_ARGS] {
 
     @throw SSH2-CONNECTED this method cannot be called when a connection is established
 
+    @note the password of the client is the passphrase of the key files that the provider gives only if the provider
+    and the password were set by trusted code (see "Secrets" in @ref Qore::SSH2::SSH2Base "SSH2Base")
+
     @since ssh2 2.0
 */
 nothing SSH2Base::setClientIdentityProvider(*AbstractSshClientIdentityProvider provider) [flags=NAMED_ARGS] {
-    myself->setClientIdentityProvider(const_cast<QoreObject*>(provider), xsink);
+    myself->setClientIdentityProvider(const_cast<QoreObject*>(provider), ssh2_setter_restricted(self), xsink);
 }
 
 //! Returns the configured client identity provider object
@@ -677,9 +719,18 @@ nothing SSH2Base::setHostKeyStore(*AbstractSshHostKeyStore store) [flags=NAMED_A
 //! Returns the configured remote host-key trust store object
 /** @return the configured store object or @c NOTHING if none is configured
 
+    @throw SENSITIVE-MEMBER-ACCESS the calling code may not read the client's secrets: restricted or sandboxed code is
+    on its call chain and its %Program did not create the object (for example, a client that a connection created for
+    such code); a store can be shared by the clients of the code that set it
+
     @since ssh2 2.0
 */
 *AbstractSshHostKeyStore SSH2Base::getHostKeyStore() [flags=CONSTANT] {
+    // the store can be shared with other clients, and code that holds it can change the trust of other connections
+    // (qore#8585)
+    if (qore_check_secret_read(self, "the host key store", xsink)) {
+        return QoreValue();
+    }
     return myself->getHostKeyStore();
 }
 
@@ -1021,7 +1072,7 @@ hash<Ssh2HostKeyFingerprintInfo> h = sc.getHostKeyInfo();
 
     @param private_key_data the private key data as a binary value (PEM format)
     @param public_key_data optional: the public key data as a binary value
-    @param passphrase optional: the passphrase for the private key; if not given, the password set with @ref setPassword() is used
+    @param passphrase optional: the passphrase for the private key; if not given, the password set with @ref setPassword() is used, but only if the keys and the password were set by trusted code (see "Secrets" in @ref Qore::SSH2::SSH2Base "SSH2Base")
 
     @throw SSH2-CONNECTED this method cannot be called when a connection is established
     @throw MISSING-FEATURE-ERROR this method is not available; the ssh2 module was compiled with a version of libssh2 that does not support this operation
@@ -1030,7 +1081,8 @@ hash<Ssh2HostKeyFingerprintInfo> h = sc.getHostKeyInfo();
 */
 nothing SSH2Base::setKeysFromData(binary private_key_data, *binary public_key_data, *string passphrase) [flags=NAMED_ARGS] {
 #ifdef HAVE_LIBSSH2_PUBLICKEY_FROMMEMORY
-    myself->setKeysFromData(private_key_data, public_key_data, passphrase ? passphrase->c_str() : nullptr, xsink);
+    myself->setKeysFromData(private_key_data, public_key_data, passphrase ? passphrase->c_str() : nullptr,
+        ssh2_setter_restricted(self), xsink);
 #else
     xsink->raiseException("MISSING-FEATURE-ERROR", "the setKeysFromData() method is not available; the ssh2 module was compiled with a version of libssh2 that does not support this operation");
 #endif

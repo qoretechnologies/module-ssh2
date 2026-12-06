@@ -25,8 +25,9 @@
       (<a href="https://github.com/qoretechnologies/qore/issues/7563">qore#7563</a>).
     - The password of an SSH2 or SFTP client is a secret: @ref Qore::SSH2::SSH2Base::getPassword()
       "SSH2Base::getPassword()" raises \c SENSITIVE-MEMBER-ACCESS for restricted or sandboxed code that did not
-      create the client, also for a client that a connection created for such code
-      (<a href="https://github.com/qoretechnologies/qore/issues/8585">qore#8585</a>).
+      create the client, also for a client that a connection created for such code, as do the client identity
+      provider and host key store getters, and the password is used as the passphrase of a key only if the password
+      and the key were set by trusted code (see @ref Qore::SSH2::SSH2Base "SSH2Base"; <a href="https://github.com/qoretechnologies/qore/issues/8585">qore#8585</a>).
     - The modules' action, option and field names are in sentence case
       (<a href="https://github.com/qoretechnologies/qore/issues/7749">qore#7749</a>).
     - The \c "sftppoller" data provider of an \c SftpConnection uses the connection's server, directory, login, key
