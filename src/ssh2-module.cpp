@@ -449,7 +449,13 @@ static void ssh2_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink) {
 
     // NOTE: SSH2Listener must be initialized before SSH2Client because SSH2Client
     // references SSH2Listener as a return type for forwardListen()
-    ssh2ns.addSystemClass(initSSH2BaseClass(ssh2ns));
+    {
+        // a secret holder (qore#8544): its getters of credentials check their caller; SSH2Client and SFTPClient
+        // inherit the flag, so it is set before they are initialized
+        QoreClass* qc = initSSH2BaseClass(ssh2ns);
+        qc->setSecretHolder();
+        ssh2ns.addSystemClass(qc);
+    }
     ssh2ns.addSystemClass(initSSH2ChannelClass(ssh2ns));
 #ifdef HAVE_LIBSSH2_FORWARD_LISTEN
     ssh2ns.addSystemClass(initSSH2ListenerClass(ssh2ns));

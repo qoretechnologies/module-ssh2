@@ -242,6 +242,21 @@ private:
     bool explicit_key_data;
     bool auto_key_files;
 
+    // whether the password, the key files, the in-memory keys and the client identity provider were set by code that
+    // is not trusted with the client's credentials: code that may not read the client's secrets and that is not the
+    // code of the Program that created the client (qore#8585); the password is used as the passphrase of a key only
+    // if neither the password nor the key was set by such code; protected by m
+    bool password_from_restricted = false;
+    bool key_files_from_restricted = false;
+    bool key_data_from_restricted = false;
+    bool provider_from_restricted = false;
+
+    //! returns the passphrase of a key without a passphrase of its own: the password, unless the password or the key
+    //! (\a key_from_restricted) was set by code that is not trusted with the client's credentials, in which case ""
+    DLLLOCAL const char* passwordPassphraseUnlocked(bool key_from_restricted) const {
+        return (password_from_restricted || key_from_restricted) ? "" : sshpass.c_str();
+    }
+
     // the authentication methods advertised by the server in the current connect attempt
     std::string auth_methods;
 
@@ -560,8 +575,9 @@ public:
     DLLLOCAL SSH2Client(const char*, const uint32_t);
     DLLLOCAL SSH2Client(QoreURL &url, const uint32_t = 0);
     DLLLOCAL int setUser(const char *);
-    DLLLOCAL int setPassword(const char *);
-    DLLLOCAL int setKeys(const char *, const char *, ExceptionSink* xsink);
+    // from_restricted: the password or keys are set by code that may not read the client's secrets (qore#8585)
+    DLLLOCAL int setPassword(const char *, bool from_restricted);
+    DLLLOCAL int setKeys(const char *, const char *, bool from_restricted, ExceptionSink* xsink);
     DLLLOCAL QoreStringNode *fingerprint();
 
     DLLLOCAL void getHostLocked(QoreString& str) {
@@ -724,13 +740,15 @@ public:
     DLLLOCAL QoreHashNode* getHostKeyLocked(ExceptionSink* xsink);
     DLLLOCAL int addKnownHostLocked(const char* host, int port, ExceptionSink* xsink);
 
-    DLLLOCAL int setClientIdentityProvider(QoreObject* provider, ExceptionSink* xsink) {
+    // from_restricted: the provider is set by code that may not read the client's secrets (qore#8585)
+    DLLLOCAL int setClientIdentityProvider(QoreObject* provider, bool from_restricted, ExceptionSink* xsink) {
         AutoLocker al(m);
         if (sshSessionActiveUnlocked()) {
             xsink->raiseException(SSH2_CONNECTED,
                 "usage of SSH2Base::setClientIdentityProvider() is not allowed when connected or connecting");
             return -1;
         }
+        provider_from_restricted = from_restricted;
         QoreObject* old = client_identity_provider;
         client_identity_provider = provider ? provider->objectRefSelf() : nullptr;
         if (old) {
@@ -828,13 +846,16 @@ public:
     }
 #endif
 
-    DLLLOCAL int setKeysFromData(const BinaryNode* priv_key, const BinaryNode* pub_key, const char* passphrase, ExceptionSink* xsink) {
+    // from_restricted: the keys are set by code that may not read the client's secrets (qore#8585)
+    DLLLOCAL int setKeysFromData(const BinaryNode* priv_key, const BinaryNode* pub_key, const char* passphrase,
+            bool from_restricted, ExceptionSink* xsink) {
         AutoLocker al(m);
         if (sshSessionActiveUnlocked()) {
             xsink->raiseException(SSH2_CONNECTED,
                 "usage of SSH2Base::setKeysFromData() is not allowed when connected or connecting");
             return -1;
         }
+        key_data_from_restricted = from_restricted;
         sshkeys_priv_data.assign((const char*)priv_key->getPtr(), priv_key->size());
         if (pub_key) {
             sshkeys_pub_data.assign((const char*)pub_key->getPtr(), pub_key->size());

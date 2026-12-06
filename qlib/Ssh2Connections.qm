@@ -92,7 +92,10 @@ module Ssh2Connections {
     connection is lent to.  These constructor options are accepted only if they give the connection's own value:
     - \c url: the connection's scheme, host, port and directory, where scheme and host names are compared without
       regard to case, a missing port is the default SSH port 22, empty and \c "." path segments and a trailing
-      \c "/" are ignored, and a user name or password, if given, must be the connection's
+      \c "/" are ignored, and a user name or password, if given, must be the connection's; a password is accepted
+      only from code that may read the connection's secrets (see @ref Qore::SandboxManager::isSecretReadAllowed()
+      "SandboxManager::isSecretReadAllowed()"): restricted or sandboxed code that the connection is lent to cannot
+      give one
     - \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key, \c use_agent and
       \c expected_host_key: the connection's setting, with the same base type; an empty \c keyfile or
       \c expected_host_key is accepted if the connection has none
@@ -606,7 +609,8 @@ public class SftpConnection inherits AbstractSsh2Connection {
         @throw DATA-PROVIDER-ERROR this object does not support the data provider API or the given subtype is not
         valid; the \c "url", \c "keyfile", \c "known_hosts", \c "host_key_policy", \c "verify_host_key",
         \c "use_agent" or \c "expected_host_key" constructor option names another server, directory, login, key or host key check than the
-        connection's
+        connection's, or the \c "url" option has a password and the calling code may not read the connection's
+        secrets
         @throw PERMISSION-DENIED a \c "keyfile", \c "known_hosts" or \c "local_dir" constructor option is given by
         code restricted from the \c FILESYSTEM functional domain that the connection was lent to
 
@@ -697,13 +701,16 @@ public class SftpConnection inherits AbstractSsh2Connection {
             throwSubtypeTargetError(subtype, "url");
         }
         # the scheme, host and port are compared as the poller connects: scheme and host names without regard to
-        # case, and with the default port of SSH; the user name and password must be the connection's if given
+        # case, and with the default port of SSH; the user name and password must be the connection's if given.
+        # A password is accepted only from code that may read the connection's secrets; other code cannot give one
+        # (qore#8544)
         if ((u.protocol ?? "sftp").lwr() != (urlh.protocol ?? "sftp").lwr()
             || (u.host ?? "").lwr() != (urlh.host ?? "").lwr()
             || (u.port ?? DefaultPort) != (urlh.port ?? DefaultPort)
             || normalizeSubtypePath(u.path) != normalizeSubtypePath(urlh.path)
             || (exists u.username && u.username !== urlh.username)
-            || (exists u.password && u.password !== urlh.password)) {
+            || (exists u.password
+                && (!SandboxManager::isSecretReadAllowed(self) || u.password !== urlh.password))) {
             throwSubtypeTargetError(subtype, "url");
         }
     }
