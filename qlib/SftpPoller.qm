@@ -871,11 +871,7 @@ public class SftpPoller {
         } else {
             remove user;
         }
-        if ((*string pass = sftp.getPassword()).val()) {
-            pass = info.password;
-        } else {
-            remove pass;
-        }
+        # the password is not read: the new client logs in with its own, and the poller uses the client from now on
         if (info.keyfile_priv) {
             keyfile = info.keyfile_priv;
         } else {

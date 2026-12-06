@@ -643,9 +643,17 @@ nothing SSH2Base::setClientIdentityProvider(*AbstractSshClientIdentityProvider p
 //! Returns the configured client identity provider object
 /** @return the configured provider object or @c NOTHING if none is configured
 
+    @throw SENSITIVE-MEMBER-ACCESS the calling code may not read the client's credentials, which the provider gives:
+    restricted or sandboxed code is on its call chain and its %Program did not create the object (for example, a
+    client that a connection created for such code)
+
     @since ssh2 2.0
 */
 *AbstractSshClientIdentityProvider SSH2Base::getClientIdentityProvider() [flags=CONSTANT] {
+    // the provider gives the client's credentials (qore#8544)
+    if (qore_check_secret_read(self, "the client identity provider", xsink)) {
+        return QoreValue();
+    }
     return myself->getClientIdentityProvider();
 }
 
