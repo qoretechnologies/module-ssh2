@@ -351,12 +351,20 @@ int SSH2Base::getPort() {
     return rv->empty() ? nullptr : rv.release();
 }
 
-//! returns the connection passsword if any is set
-/** @return the connection passsword if any is set
+//! returns the connection password if any is set
+/** @return the connection password if any is set
+
+    @throw SENSITIVE-MEMBER-ACCESS the calling code may not read the password: restricted or sandboxed code is on its
+    call chain and its %Program did not create the object (for example, a client that a connection created for such
+    code)
 
     @since ssh2 1.3
 */
 *string SSH2Base::getPassword() {
+    // the object is a secret holder (qore#8544)
+    if (qore_check_secret_read(self, "the password", xsink)) {
+        return QoreValue();
+    }
     SimpleRefHolder<QoreStringNode> rv(new QoreStringNode);
     myself->getPasswordLocked(**rv);
     return rv->empty() ? nullptr : rv.release();
