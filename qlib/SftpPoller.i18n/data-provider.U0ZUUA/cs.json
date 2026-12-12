@@ -35,6 +35,30 @@
           "source": "Use an atomic transfer mechanism with `local_dir` where remote files are first moved to a temporary location and then moved to the final location when they have been fully transferred.\n\nThis ensures that files will never be read until they are fully transferred",
           "message": "Použít mechanizmus atomického přenosu s `local_dir`, kde jsou vzdálené soubory nejprve přesunuty do dočasného umístění a po dokončení přenosu přesunuty do konečného umístění.\n\nTím je zajištěno, že soubory nebudou nikdy čteny, dokud nebudou zcela přeneseny"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.display_name": {
+          "source": "Binary mode",
+          "message": "Binární režim"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.short_desc": {
+          "source": "Deliver polled file contents as binary data",
+          "message": "Doručovat obsah sledovaných souborů jako binární data"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.desc": {
+          "source": "If `true`, polled file contents are delivered in the event `data` field as `binary` data with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`",
+          "message": "Pokud je `true`, obsah sledovaných souborů je doručen v poli události `data` jako `binary` s přesnými bajty ze serveru; pokud je `false` (výchozí pro `SftpPoller`), obsah souboru je doručen jako `string` (s použitím `encoding`, je-li nastaveno). Poznámka: `FtpPoller` má výchozí hodnotu `true`"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.display_name": {
+          "source": "Text encoding",
+          "message": "Kódování textu"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.short_desc": {
+          "source": "The character encoding for text files when binary mode is disabled",
+          "message": "Znakové kódování textových souborů při vypnutém binárním režimu"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.desc": {
+          "source": "The character encoding to tag file `data` strings with when `binary` is `false` (the default); ignored when `binary` is `true`",
+          "message": "Znakové kódování pro označení řetězců v poli `data`, když je `binary` nastaveno na `false` (výchozí); ignorováno, když je `binary` nastaveno na `true`"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YXRvbWljX3RyYW5zZmVy.display_name": {
           "source": "Atomic file transfer",
           "message": "Atomický přenos souborů"

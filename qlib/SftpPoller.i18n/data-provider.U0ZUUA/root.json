@@ -83,6 +83,30 @@
           "source": "Use an atomic transfer mechanism with `local_dir` where remote files are first moved to a temporary location and then moved to the final location when they have been fully transferred.\n\nThis ensures that files will never be read until they are fully transferred",
           "message": "Use an atomic transfer mechanism with `local_dir` where remote files are first moved to a temporary location and then moved to the final location when they have been fully transferred.\n\nThis ensures that files will never be read until they are fully transferred"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.display_name": {
+          "source": "Binary mode",
+          "message": "Binary mode"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.short_desc": {
+          "source": "Deliver polled file contents as binary data",
+          "message": "Deliver polled file contents as binary data"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.desc": {
+          "source": "If `true`, polled file contents are delivered in the event `data` field as `binary` data with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`",
+          "message": "If `true`, polled file contents are delivered in the event `data` field as `binary` data with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.display_name": {
+          "source": "Text encoding",
+          "message": "Text encoding"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.short_desc": {
+          "source": "The character encoding for text files when binary mode is disabled",
+          "message": "The character encoding for text files when binary mode is disabled"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.desc": {
+          "source": "The character encoding to tag file `data` strings with when `binary` is `false` (the default); ignored when `binary` is `true`",
+          "message": "The character encoding to tag file `data` strings with when `binary` is `false` (the default); ignored when `binary` is `true`"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.display_name": {
           "source": "SSH private key",
           "message": "SSH private key"

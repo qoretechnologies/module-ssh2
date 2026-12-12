@@ -35,6 +35,30 @@
           "source": "Use an atomic transfer mechanism with `local_dir` where remote files are first moved to a temporary location and then moved to the final location when they have been fully transferred.\n\nThis ensures that files will never be read until they are fully transferred",
           "message": "Utiliser un mécanisme de transfert atomique avec `local_dir` dans lequel les fichiers distants sont d'abord déplacés vers un emplacement temporaire, puis déplacés vers l'emplacement final lorsqu'ils ont été entièrement transférés.\n\nCela garantit que les fichiers ne seront jamais lus tant qu'ils ne sont pas entièrement transférés"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.display_name": {
+          "source": "Binary mode",
+          "message": "Mode binaire"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.short_desc": {
+          "source": "Deliver polled file contents as binary data",
+          "message": "Fournir le contenu des fichiers surveillés en données binaires"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.desc": {
+          "source": "If `true`, polled file contents are delivered in the event `data` field as `binary` data with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`",
+          "message": "Si `true`, le contenu des fichiers surveillés est fourni dans le champ `data` de l'événement sous forme de `binary` avec les octets exacts du serveur ; si `false` (par défaut pour `SftpPoller`), le contenu du fichier est fourni sous forme de `string` (en utilisant `encoding` s'il est défini). Notez que `FtpPoller` utilise `true` par défaut"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.display_name": {
+          "source": "Text encoding",
+          "message": "Encodage du texte"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.short_desc": {
+          "source": "The character encoding for text files when binary mode is disabled",
+          "message": "L'encodage de caractères pour les fichiers texte lorsque le mode binaire est désactivé"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.desc": {
+          "source": "The character encoding to tag file `data` strings with when `binary` is `false` (the default); ignored when `binary` is `true`",
+          "message": "L'encodage de caractères à appliquer aux chaînes `data` lorsque `binary` vaut `false` (par défaut) ; ignoré lorsque `binary` vaut `true`"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YXRvbWljX3RyYW5zZmVy.display_name": {
           "source": "Atomic file transfer",
           "message": "Transfert de fichier atomique"

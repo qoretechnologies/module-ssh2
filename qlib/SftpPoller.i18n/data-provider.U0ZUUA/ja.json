@@ -35,6 +35,30 @@
           "source": "Use an atomic transfer mechanism with `local_dir` where remote files are first moved to a temporary location and then moved to the final location when they have been fully transferred.\n\nThis ensures that files will never be read until they are fully transferred",
           "message": "`local_dir` でアトミック転送メカニズムを使用します。リモートファイルは最初に一時的な場所に移動され、完全に転送されてから最終的な場所に移動されます。\n\nこれにより、完全に転送されるまでファイルが読み取られることはありません"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.display_name": {
+          "source": "Binary mode",
+          "message": "バイナリモード"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.short_desc": {
+          "source": "Deliver polled file contents as binary data",
+          "message": "ポーリングしたファイルの内容をバイナリデータとして配信する"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.desc": {
+          "source": "If `true`, polled file contents are delivered in the event `data` field as `binary` data with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`",
+          "message": "`true` の場合、ポーリングしたファイルの内容はサーバー上の正確なバイト列の `binary` としてイベントの `data` フィールドに配信されます。`false`（`SftpPoller` の既定値）の場合、ファイルの内容は `string` として配信されます（`encoding` が指定されている場合はそれを使用）。なお、`FtpPoller` の既定値は `true` です"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.display_name": {
+          "source": "Text encoding",
+          "message": "テキストエンコーディング"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.short_desc": {
+          "source": "The character encoding for text files when binary mode is disabled",
+          "message": "バイナリモードが無効な場合のテキストファイルの文字エンコーディング"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.desc": {
+          "source": "The character encoding to tag file `data` strings with when `binary` is `false` (the default); ignored when `binary` is `true`",
+          "message": "`binary` が `false`（既定値）のときにファイルの `data` 文字列に付与する文字エンコーディング。`binary` が `true` の場合は無視されます"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YXRvbWljX3RyYW5zZmVy.display_name": {
           "source": "Atomic file transfer",
           "message": "アトミックファイル転送"

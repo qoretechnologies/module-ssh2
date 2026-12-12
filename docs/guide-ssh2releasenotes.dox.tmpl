@@ -4,6 +4,14 @@
 
     @tableofcontents
 
+    @section ssh2v211 ssh2 Module Version 2.1.1
+    - Added the \c binary (\c bool, default \c False; note that \c FtpPoller defaults to \c True) and \c encoding
+      (\c *string) options to @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
+      @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider", updated
+      @ref SftpPoller::SftpPoller::getRemoteFileData() to apply \c encoding in text mode, and updated the data
+      providers' event type info to reflect \c binary vs \c string for the \c data field
+      (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>).
+
     @section ssh2v210 ssh2 Module Version 2.1.0
     - Added per-object SSH host key pinning: @ref Qore::SSH2::SSH2Base::setExpectedHostKey()
       "SSH2Base::setExpectedHostKey()" accepts only the server key with a given OpenSSH SHA256 fingerprint and raises
