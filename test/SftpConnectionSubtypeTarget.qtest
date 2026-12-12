@@ -88,6 +88,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         addTestCase("the connection's default settings are accepted", \defaultSettingTest());
         addTestCase("the connection's key file is given to the poller as its client uses it", \keyfileEnvTest());
         addTestCase("options that tune the poller stay with the caller", \tuningOptionsTest());
+        addTestCase("binary and encoding options and event type info", \binaryOptionAndEventTypeTest());
         addTestCase("errors give no secret", \noSecretTest());
         set_return_value(main());
     }
@@ -158,7 +159,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         Class cls = Class::forName("SftpPoller");
         hash<auto> rv;
         foreach string member in (PollerMembers + ("keepalive_interval", "mask", "poll_interval",
-                "host_key_sha256")) {
+                "host_key_sha256", "binary", "encoding")) {
             rv{member} = cast<NormalMember>(cls.getMember(member)).getValue(poller);
         }
         return rv;
@@ -372,6 +373,56 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         assertEq(-1, values.mask.find("*.*"));
         assertEq(3, values.poll_interval);
         assertEq(pin, values.host_key_sha256);
+    }
+
+    binaryOptionAndEventTypeTest() {
+        SftpConnection conn = getConnection();
+        # Default: binary=False -> string event data type
+        AbstractDataProvider dp_def = create(conn);
+        assertEq(False, getPollerValues(dp_def)."binary");
+        assertEq(NOTHING, getPollerValues(dp_def).encoding);
+        assertEq("string", dp_def.getEventTypes(){EVENT_SFTP_FILE}.type.getField("data").getType().getName());
+        assertEq("string", dp_def.getEventTypesWithOptions({"binary": NOTHING}){EVENT_SFTP_FILE}.type
+            .getField("data").getType().getName());
+        assertEq("binary", dp_def.getEventTypesWithOptions({"binary": True}){EVENT_SFTP_FILE}.type
+            .getField("data").getType().getName());
+        assertEq("binary", dp_def.getEventTypesWithOptions({"binary": {"type": "bool", "value": True}}){EVENT_SFTP_FILE}.type
+            .getField("data").getType().getName());
+        assertEq("binary", dp_def.getEventInfoWithOptions(EVENT_SFTP_FILE, {"binary": True}).type
+            .getField("data").getType().getName());
+        assertThrows("OPTION-ERROR", sub () {
+            dp_def.getEventTypesWithOptions({"binary": "false"});
+        });
+        assertThrows("INVALID-EVENT", sub () {
+            dp_def.getEventInfoWithOptions("no-such-event", {"binary": True});
+        });
+
+        # Explicit binary=True -> binary event data type
+        AbstractDataProvider dp_bin = create(conn, {"binary": True});
+        assertEq(True, getPollerValues(dp_bin)."binary");
+        assertEq("binary", dp_bin.getEventTypes(){EVENT_SFTP_FILE}.type.getField("data").getType().getName());
+        assertEq("string", dp_bin.getEventTypesWithOptions({"binary": False}){EVENT_SFTP_FILE}.type
+            .getField("data").getType().getName());
+        assertEq("string", dp_bin.getEventInfoWithOptions(EVENT_SFTP_FILE, {"binary": False}).type
+            .getField("data").getType().getName());
+
+        # Explicit binary=False with encoding, and empty encoding normalized to NOTHING
+        AbstractDataProvider dp_txt = create(conn, {"binary": False, "encoding": "ISO-8859-1"});
+        assertEq(False, getPollerValues(dp_txt)."binary");
+        assertEq("ISO-8859-1", getPollerValues(dp_txt).encoding);
+        assertEq("string", dp_txt.getEventTypes(){EVENT_SFTP_FILE}.type.getField("data").getType().getName());
+
+        AbstractDataProvider dp_empty_enc = create(conn, {"binary": NOTHING, "encoding": ""});
+        assertEq(False, getPollerValues(dp_empty_enc)."binary");
+        assertEq(NOTHING, getPollerValues(dp_empty_enc).encoding);
+
+        # Negative validation
+        assertThrows("OPTION-VALUE-ERROR", sub () {
+            create(conn, {"binary": "not-a-bool"});
+        });
+        assertThrows("OPTION-VALUE-ERROR", sub () {
+            create(conn, {"encoding": 123});
+        });
     }
 
     noSecretTest() {

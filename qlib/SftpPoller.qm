@@ -24,7 +24,7 @@
 
 # make sure we have the required qore version
 %requires qore >= 3.0
-%requires(reexport) SftpPollerUtil
+%requires(reexport) SftpPollerUtil >= 1.6
 %requires(reexport) ssh2 >= 2.1
 
 %modern
@@ -34,7 +34,7 @@
 %requires DataProvider >= 3.13
 
 module SftpPoller {
-    version = "1.6";
+    version = "1.7";
     desc = "SftpPoller module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -163,6 +163,15 @@ poller.waitStop();
 */
 
 /** @page sftppollerreleasenotes SftpPoller Release Notes
+
+    @section sftppollerv1_7 Version 1.7
+    - added the \c binary (\c bool, default @ref Qore::False "False"; note that \c FtpPoller defaults to
+      @ref Qore::True "True") and \c encoding (\c *string, used when \c binary is @ref Qore::False "False")
+      constructor options to @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
+      @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider", updated
+      @ref SftpPoller::SftpPoller::getRemoteFileData() to apply \c encoding when reading text files, and updated
+      the data providers' event type info to reflect \c binary vs \c string for the event \c data field
+      (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>)
 
     @section sftppollerv1_6 Version 1.6
     - added the \c "expected_host_key" option, which pins the poller's client to one SSH host key (see
@@ -446,13 +455,16 @@ public class SftpPoller {
         - \c host_key_sha256: lowercase SHA-256 fingerprint of the qualified host key, required for hosted-immutable
         - \c atomic_transfer: if @ref True and \c local_dir is set, then \c tempfile_template is used to write SFTP
           files to a temporary filename during transfer
-        - \c binary: if set to @ref Qore::True "True" then files are transferred in binary mode by default (with
-          singleFileEvent() usage only), otherwise file data is returned in text format
+        - \c binary: if set to @ref Qore::True "True" then polled file contents are delivered in the event \c data
+          field as \c binary with the exact bytes from the server; if @ref Qore::False "False" (the default for
+          @ref SftpPoller; note that \c FtpPoller defaults to @ref Qore::True "True"), file data is returned as a
+          \c string (tagged with \c encoding if set)
         - \c check_file: name of a check file. The file will be created and deleted in the path to test if path is
           writable. If the file alrady exists, it will be deleted. (default: \c "qore-sftp-check-file")
         - \c delete_remote_file: if @ref True then the remote file is deleted on the SFTP server after processing.
           Cannot be set if \c move_remote_file is also set
-        - \c encoding: the encoding for any text files received
+        - \c encoding: the character encoding for text files received when \c binary is @ref Qore::False "False"
+          (ignored when \c binary is @ref Qore::True "True")
         - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events
         - \c log_info: a @ref closure "closure" or @ref call_reference "call reference" for logging important
           information; must accept a single string giving the log message
@@ -496,8 +508,8 @@ public class SftpPoller {
 
         @throw PERMISSION-DENIED a \c keyfile, \c known_hosts or \c local_dir path is given and the creating code is
         restricted from the \c FILESYSTEM functional domain
-        @throw SFTPPOLLER-CONSTRUCTOR-ARG-ERROR missing required key, invalid port, poll_interval or error_delay
-        given
+        @throw SFTPPOLLER-CONSTRUCTOR-ARG-ERROR missing required key, invalid port, poll_interval, error_delay,
+        binary, or encoding given
         @throw SFTPCLIENT-PARAMETER-ERROR empty hostname passed
         @throw SOCKET-CONNECT-ERROR error establishing socket connection (no listener, port blocked, etc); timeout
         establishing socket connection
@@ -545,6 +557,8 @@ public class SftpPoller {
                 "(%y); only one of these can be set at one time", conf.move_remote_file);
         }
 
+        validateBinaryEncodingOptions(nconf, \conf);
+
         bool re = False;
         # an empty regex_mask is a regex that matches every file; it must be removed from the options in any case
         if (conf.hasKey("regex_mask")) {
@@ -584,13 +598,16 @@ public class SftpPoller {
         - \c host_key_sha256: lowercase SHA-256 fingerprint of the qualified host key, required for hosted-immutable
         - \c atomic_transfer: if @ref True and \c local_dir is set, then \c tempfile_template is used to write SFTP
           files to a temporary filename during transfer
-        - \c binary: if set to @ref Qore::True "True" then files are transferred in binary mode by default (with
-          singleFileEvent() usage only), otherwise file data is returned in text format
+        - \c binary: if set to @ref Qore::True "True" then polled file contents are delivered in the event \c data
+          field as \c binary with the exact bytes from the server; if @ref Qore::False "False" (the default for
+          @ref SftpPoller; note that \c FtpPoller defaults to @ref Qore::True "True"), file data is returned as a
+          \c string (tagged with \c encoding if set)
         - \c check_file: name of a check file. The file will be created and deleted in the path to test if path is
           writable. If the file alrady exists, it will be deleted. (default: \c "qore-sftp-check-file")
         - \c delete_remote_file: if @ref True then the remote file is deleted on the SFTP server after processing.
           Cannot be set if \c move_remote_file is also set
-        - \c encoding: the encoding for any text files received
+        - \c encoding: the character encoding for text files received when \c binary is @ref Qore::False "False"
+          (ignored when \c binary is @ref Qore::True "True")
         - \c expected_host_key: the expected host key of the server (see @ref applyClientOptions())
         - \c host: (required) the hostname or address to connect to
         - \c host_key_policy: the policy for unknown host keys: \c "reject", \c "tofu" or \c "tofu-session" (see
@@ -643,8 +660,8 @@ public class SftpPoller {
 
         @throw PERMISSION-DENIED a \c keyfile, \c known_hosts or \c local_dir path is given and the creating code is
         restricted from the \c FILESYSTEM functional domain
-        @throw SFTPPOLLER-CONSTRUCTOR-ARG-ERROR missing required key, invalid port, poll_interval or error_delay
-        given
+        @throw SFTPPOLLER-CONSTRUCTOR-ARG-ERROR missing required key, invalid port, poll_interval, error_delay,
+        binary, or encoding given
         @throw SFTPCLIENT-PARAMETER-ERROR empty hostname passed
         @throw SOCKET-CONNECT-ERROR error establishing socket connection (no listener, port blocked, etc); timeout
         establishing socket connection
@@ -687,6 +704,8 @@ public class SftpPoller {
             throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("delete_remote_file is set along with move_remote_file "
                 "(%y); only one of these can be set at one time", conf.move_remote_file);
         }
+
+        validateBinaryEncodingOptions(nconf, \conf);
 
         bool re = False;
         # an empty regex_mask is a regex that matches every file; it must be removed from the options in any case
@@ -733,6 +752,23 @@ public class SftpPoller {
         }
 
         setup(sftp);
+    }
+
+    private static nothing validateBinaryEncodingOptions(hash<auto> nconf, reference<hash<auto>> conf) {
+        if (exists nconf."binary" && nconf."binary".typeCode() != NT_BOOLEAN) {
+            throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("SftpPoller option \"binary\" was passed with a value of "
+                "type %y, which is not a boolean value; expecting True or False", nconf."binary".type());
+        }
+        if (!exists conf."binary") {
+            conf."binary" = Defaults."binary";
+        }
+        if (exists nconf.encoding && nconf.encoding.typeCode() != NT_STRING) {
+            throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("SftpPoller option \"encoding\" was passed with a value "
+                "of type %y, which is not a string value", nconf.encoding.type());
+        }
+        if (exists conf.encoding && !conf.encoding.val()) {
+            remove conf.encoding;
+        }
     }
 
     private static nothing validateCommitOptions(hash<auto> conf) {
@@ -945,7 +981,8 @@ public class SftpPoller {
 
     #! retrieves a text file and returns the file's contents
     string getTextFile(string path, *timeout n_timeout, *string n_encoding) {
-        return sftp.getTextFile(path, n_timeout ?? timeout, n_encoding ?? encoding);
+        return sftp.getTextFile(path, n_timeout ?? timeout,
+            n_encoding.val() ? n_encoding : (encoding.val() ? encoding : NOTHING));
     }
 
     #! retrieves a binary file and returns the file's contents
@@ -1284,10 +1321,10 @@ public class SftpPoller {
 
     #! Retrieves remote file data and adds it to the event data
     hash<SftpPollerFileEventInfo> getRemoteFileData(hash<SftpPollerFileEventInfo> event) {
-        # get file to binary stream
+        # get file to binary or string stream
         OutputStream outstream = self."binary"
             ? new BinaryOutputStream()
-            : new StringOutputStream();
+            : (encoding.val() ? new StringOutputStream(encoding) : new StringOutputStream());
 
         logInfo("Retrieving %y (%d bytes) to memory", event.filepath, event.size);
         date start = now_us();
@@ -1489,7 +1526,7 @@ public class SftpPoller {
         - \c mtime: the last modified date/time of the file
         - \c type: the type of file; one of: \c "REGULAR", \c "DIRECTORY", \c "SYMBOLIC-LINK", \c "BLOCK-DEVICE", \c "CHARACTER-DEVICE", \c "FIFO", \c "SYMBOLIC-LINK", \c "SOCKET", or \c "UNKNOWN"
         - \c perm: a string giving UNIX-style permissions for the file (ex: "-rwxr-xr-x")
-        - \c data: the file's data; this will be a string unless the \a "binary" option is set to @ref Qore::True "True", in which case this key is assigned to the files binary data; this hash key is only present if \c skip_file_content_retrieval was @ref Qore::False "False" in the @ref SftpPoller::SftpPoller::constructor options
+        - \c data: the file's data; this will be a string unless the \a "binary" option is set to @ref Qore::True "True", in which case this key is assigned to the file's binary data; this hash key is only present if \c skip_file_content_retrieval was @ref Qore::False "False" and \c local_dir was not set in the @ref SftpPoller::SftpPoller::constructor options
         - \c filepath: the remote filepath relative to SFTP root directory
     */
     abstract singleFileEvent(hash<SftpPollerFileEventInfo> fih);
@@ -1509,7 +1546,7 @@ public class SftpPoller {
         - \c mtime: the last modified date/time of the file
         - \c type: the type of file; one of: \c "REGULAR", \c "DIRECTORY", \c "SYMBOLIC-LINK", \c "BLOCK-DEVICE", \c "CHARACTER-DEVICE", \c "FIFO", \c "SYMBOLIC-LINK", \c "SOCKET", or \c "UNKNOWN"
         - \c perm: a string giving UNIX-style permissions for the file (ex: "-rwxr-xr-x")
-        - \c data: the file's data; this will be a string unless the \a "binary" option is set to @ref Qore::True "True", in which case this key is assigned to the files binary data; this hash key is only present if \c skip_file_content_retrieval was @ref Qore::False "False" in the @ref SftpPoller::SftpPoller::constructor options
+        - \c data: the file's data; this will be a string unless the \a "binary" option is set to @ref Qore::True "True", in which case this key is assigned to the file's binary data; this hash key is only present if \c skip_file_content_retrieval was @ref Qore::False "False" and \c local_dir was not set in the @ref SftpPoller::SftpPoller::constructor options
         - \c filepath: the remote filepath relative to SFTP root directory
     */
     abstract postSingleFileEvent(hash<SftpPollerFileEventInfo> fih);
@@ -1568,6 +1605,24 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
                     "transferred.\n\n"
                     "This ensures that files will never be read until they are fully transferred",
                 "default_value": True,
+            },
+
+            "binary": <DataProviderOptionInfo>{
+                "display_name": "Binary mode",
+                "short_desc": "Deliver polled file contents as binary data",
+                "type": AbstractDataProviderTypeMap."bool",
+                "desc": "If `true`, polled file contents are delivered in the event `data` field as `binary` data "
+                    "with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents "
+                    "are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`",
+                "default_value": False,
+            },
+
+            "encoding": <DataProviderOptionInfo>{
+                "display_name": "Text encoding",
+                "short_desc": "The character encoding for text files when binary mode is disabled",
+                "type": AbstractDataProviderTypeMap."string",
+                "desc": "The character encoding to tag file `data` strings with when `binary` is `false` (the "
+                    "default); ignored when `binary` is `true`",
             },
 
             "keyfile": <DataProviderOptionInfo>{
@@ -1785,11 +1840,15 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
     private {
         #! The file poller itself
         EmbeddedSftpPoller poller;
+
+        #! Whether file events deliver binary data (True) or text strings (False, default)
+        bool binary = False;
     }
 
     #! Creates the object from constructor options
     constructor(*hash<auto> options) {
         hash<auto> copts = checkOptions("CONSTRUCTOR-ERROR", ConstructorOptions, options);
+        self."binary" = copts."binary" ?? False;
         string url = remove copts.url;
         hash<UrlInfo> url_info = parse_url(url);
 
@@ -1887,9 +1946,50 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
             EVENT_SFTP_FILE: <DataProviderMessageInfo>{
                 "desc": "Set remote_file_disposition to DELETE or MOVE to remove the remote file after processing. With NONE, "
                     "the handler must move, rename or delete the file, or it will be delivered again on the next poll.",
-                "type": SftpPollerFileEventInfoDataType,
+                "type": self."binary" ? SftpPollerBinaryFileEventInfoDataType : SftpPollerTextFileEventInfoDataType,
             },
         };
+    }
+
+    #! Resolves the effective \c binary setting from optional event-type query options
+    private bool resolveBinaryOption(*hash<auto> options) {
+        if (!options || !options.hasKey("binary")) {
+            return self."binary";
+        }
+        auto val = options."binary";
+        if (val.typeCode() == NT_HASH && val.hasKey("value")) {
+            val = val.value;
+        }
+        if (!exists val) {
+            return self."binary";
+        }
+        if (val.typeCode() != NT_BOOLEAN) {
+            throw "OPTION-ERROR", sprintf("SftpPoller option \"binary\" was passed with a value of type %y, which "
+                "is not a boolean value; expecting True or False", val.type());
+        }
+        return val;
+    }
+
+    #! Returns a hash of all supported event types in the context of the given options
+    private hash<string, hash<DataProviderMessageInfo>> getEventTypesWithOptionsImpl(*hash<auto> options) {
+        bool is_bin = resolveBinaryOption(options);
+        return {
+            EVENT_SFTP_FILE: <DataProviderMessageInfo>{
+                "desc": "Set remote_file_disposition to DELETE or MOVE to remove the remote file after processing. With NONE, "
+                    "the handler must move, rename or delete the file, or it will be delivered again on the next poll.",
+                "type": is_bin ? SftpPollerBinaryFileEventInfoDataType : SftpPollerTextFileEventInfoDataType,
+            },
+        };
+    }
+
+    #! Returns the event info for the given event ID in the context of the given options
+    private hash<DataProviderMessageInfo> getEventInfoWithOptionsImpl(string event_id, *hash<auto> options) {
+        hash<string, hash<DataProviderMessageInfo>> h = getEventTypesWithOptionsImpl(options);
+        if (!h{event_id}) {
+            throw "INVALID-EVENT", sprintf("provider %y (type %y) does not support event %y; supported events: %y",
+                getName(), self.className(), event_id, keys h);
+        }
+        return h{event_id};
     }
 }
 

@@ -7,6 +7,7 @@
 
 %requires ssh2 >= 1.2
 %requires SftpPoller
+%requires DataProvider
 %requires QUnit
 %requires Util
 
@@ -134,6 +135,7 @@ class AlwaysRefusingSftpPoller inherits SftpPoller {
 class NameSftpPoller inherits SftpPoller {
     public {
         list<string> names = ();
+        list<hash<SftpPollerFileEventInfo>> events = ();
     }
 
     constructor(SFTPClient sc, hash<auto> opts) : SftpPoller(sc, opts) {
@@ -144,9 +146,40 @@ class NameSftpPoller inherits SftpPoller {
 
     nothing singleFileEvent(hash<SftpPollerFileEventInfo> fh) {
         names += fh.name;
+        events += fh;
     }
 
     nothing postSingleFileEvent(hash<SftpPollerFileEventInfo> fh) {
+    }
+}
+
+#! collects file events delivered by SftpDelayedPollerDataProvider / SftpPollerDataProvider
+class SftpEventObserver inherits Observer {
+    private {
+        hash<string, hash<auto>> h = {};
+        Mutex m();
+        Condition cond();
+    }
+
+    update(string event_id, hash<auto> data_) {
+        m.lock();
+        on_exit m.unlock();
+        h{data_.name} = data_;
+        cond.broadcast();
+    }
+
+    hash<string, hash<auto>> wait(int expected, timeout to = 30s) {
+        int start = clock_get_monotonic_us();
+        m.lock();
+        on_exit m.unlock();
+        while (h.size() < expected) {
+            int left_ms = to - (clock_get_monotonic_us() - start) / 1000;
+            if (left_ms <= 0) {
+                throw "TIMEOUT-ERROR", sprintf("received %d/%d events in %y: %y", h.size(), expected, to, keys h);
+            }
+            cond.wait(m, left_ms);
+        }
+        return h;
     }
 }
 
@@ -229,6 +262,10 @@ class SftpPollerTest inherits QUnit::Test {
         addTestCase("a transfer error on a later file is retried", \sftpPollerLaterTransferErrorTest());
         addTestCase("stop() ends the wait after a refusal", \sftpPollerStopDuringErrorDelayTest());
         addTestCase("the error_delay option", \sftpPollerErrorDelayOptionTest());
+        addTestCase("binary mode .xlsx round trip (byte-exact)", \sftpPollerBinaryXlsxRoundTripTest());
+        addTestCase("text mode unchanged and encoding handling", \sftpPollerTextModeAndEncodingTest());
+        addTestCase("binary option parity, event type info, and negative validation",
+            \sftpPollerBinaryOptionParityAndNegTest());
 
         uri = m_options.uri ?? shift ARGV ?? sprintf("%s@localhost", getusername());
 
@@ -450,6 +487,379 @@ class SftpPollerTest inherits QUnit::Test {
         *hash<ExceptionInfo> ex = runInline(poller);
         assertEq(NOTHING, ex, "polling ended without an error");
         assertEq((5,), poller.error_sleeps);
+    }
+
+    #! builds a synthetic binary .xlsx payload (PK ZIP signature + all 256 byte values, NULs, invalid UTF-8, CRLF)
+    private static binary makeXlsxPayload() {
+        binary payload = <504b030414000000080000002100>;
+        payload += binary("xl/workbook.xml\r\n");
+        payload += <00fffe80c328ed9f80f49080800d0a0a00>;
+        for (int i = 0; i < 256; ++i) {
+            payload += binary(chr(i));
+        }
+        payload += <504b050600000000010001002d000000>;
+        return payload;
+    }
+
+    #! builds an sftp:// URL for the test server login directory (without path, since SftpPoller::checkRemotePath
+    #! prepends rootSftpPath to URL paths)
+    private string getDataProviderUrl(SFTPClient client) {
+        hash<auto> info = client.info();
+        string auth = info.ssh2user;
+        if (*string pw = client.getPassword()) {
+            auth += ":" + pw;
+        }
+        return sprintf("sftp://%s@%s:%d", auth, format_url_host(info.ssh2host), info.ssh2port ?? 22);
+    }
+
+    #! builds base constructor options for SftpDelayedPollerDataProvider / SftpPollerDataProvider
+    private hash<auto> getDataProviderBaseOpts(SFTPClient client) {
+        hash<auto> opts = {
+            "url": getDataProviderUrl(client),
+            "known_hosts": known_hosts,
+            "host_key_policy": "tofu",
+            "verify_host_key": True,
+            "poll_interval": 3600,
+            "remote_file_disposition": "NONE",
+        };
+        if (keyfile) {
+            opts.keyfile = keyfile;
+        }
+        return opts;
+    }
+
+    #! verifies declared event data type info against the delivered event value
+    private checkDeclaredVsDeliveredEventType(SftpPollerDataProviderBase prov, hash<auto> event,
+            string expected_type) {
+        hash<string, hash<DataProviderMessageInfo>> types = prov.getEventTypes();
+        AbstractDataProviderType ev_type = types{EVENT_SFTP_FILE}.type;
+        AbstractDataProviderType data_type = ev_type.getField("data").getType();
+        assertEq(expected_type, data_type.getName(), "declared data field type name");
+        assertEq(expected_type, data_type.getBaseTypeName(), "declared data field base type");
+        assertEq(expected_type, event.data.type(), "delivered data runtime type matches declared type");
+        assertEq(event.data, data_type.acceptsValue(event.data), "declared data field type accepts delivered value");
+        # singleFileEvent() notifies observers before postSingleFileEvent() populates remote_status
+        hash<auto> full_event = exists event.remote_status ? event : (event + {"remote_status": RS_NONE});
+        assertEq(full_event, ev_type.acceptsValue(full_event), "declared event type accepts delivered event");
+        auto wrong_data = expected_type == "binary" ? "not-binary" : binary("not-string");
+        assertThrows("TYPE-VALUE-ERROR", sub () {
+            ev_type.acceptsValue(full_event + {"data": wrong_data});
+        }, NOTHING, sprintf("declared %s event type must reject %s data", expected_type, wrong_data.type()));
+        assertEq(expected_type, prov.getInfo().events{EVENT_SFTP_FILE}.type.getField("data").getType().getName(),
+            "getInfo().events data field type");
+    }
+
+    #! qore issue #9350: binary=True delivers .xlsx bytes byte-exact (SHA-256) on SftpPoller and data providers
+    sftpPollerBinaryXlsxRoundTripTest() {
+        SFTPClient setup = getClient();
+        string nd = sprintf("%s/", get_random_string());
+        if (m_options.dir) {
+            nd = sprintf("%s/%s/", m_options.dir, get_random_string());
+        }
+        setup.mkdir(nd);
+        on_exit {
+            foreach string fn in (("report.xlsx", "empty.xlsx")) {
+                try {
+                    setup.removeFile(nd + fn);
+                } catch () {
+                }
+            }
+            try {
+                setup.rmdir(nd);
+            } catch () {
+            }
+        }
+        binary xlsx = makeXlsxPayload();
+        string expected_sha = SHA256(xlsx);
+        setup.putFile(xlsx, nd + "report.xlsx");
+        setup.putFile(binary(), nd + "empty.xlsx");
+
+        # 1. SftpPoller (SFTPClient constructor) with binary=True
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": nd,
+                "mask": "*.xlsx",
+                "binary": True,
+            });
+            assertTrue(poller.runOnce());
+            list<hash<SftpPollerFileEventInfo>> sorted = sort(poller.events,
+                int sub (hash<auto> l, hash<auto> r) { return l.name <=> r.name; });
+            assertEq(2, sorted.size());
+            assertEq("empty.xlsx", sorted[0].name);
+            assertEq("binary", sorted[0].data.type());
+            assertEq(binary(), sorted[0].data);
+            assertEq("report.xlsx", sorted[1].name);
+            assertEq("binary", sorted[1].data.type());
+            assertEq(xlsx.size(), sorted[1].data.size());
+            assertEq(expected_sha, SHA256(sorted[1].data));
+            assertEq(xlsx, sorted[1].data);
+        }
+
+        # 2. SftpPoller (hash constructor) with binary=True
+        {
+            hash<auto> info = setup.info();
+            hash<auto> conf = {
+                "host": info.ssh2host,
+                "path": nd,
+                "mask": "report.xlsx",
+                "binary": True,
+                "known_hosts": known_hosts,
+            };
+            if (info.ssh2port) {
+                conf.port = info.ssh2port;
+            }
+            if (info.ssh2user) {
+                conf.user = info.ssh2user;
+            }
+            if (*string pw = setup.getPassword()) {
+                conf.pass = pw;
+            }
+            if (keyfile) {
+                conf.keyfile = keyfile;
+            }
+            NameSftpPoller poller(conf);
+            assertTrue(poller.runOnce());
+            assertEq(1, poller.events.size());
+            assertEq("binary", poller.events[0].data.type());
+            assertEq(expected_sha, SHA256(poller.events[0].data));
+            assertEq(xlsx, poller.events[0].data);
+        }
+
+        # 3. SftpDelayedPollerDataProvider with binary=True
+        {
+            string tag = get_random_string(8);
+            string dp_rep = sprintf("dp_%s_report.xlsx", tag);
+            string dp_emp = sprintf("dp_%s_empty.xlsx", tag);
+            setup.putFile(xlsx, dp_rep);
+            setup.putFile(binary(), dp_emp);
+            on_exit {
+                foreach string fn in ((dp_rep, dp_emp)) {
+                    try {
+                        setup.removeFile(fn);
+                    } catch () {
+                    }
+                }
+            }
+            SftpEventObserver observer();
+            SftpDelayedPollerDataProvider prov(getDataProviderBaseOpts(setup) + {
+                "mask": sprintf("dp_%s_*.xlsx", tag),
+                "binary": True,
+            });
+            prov.registerObserver(observer);
+            on_exit prov.stopEvents();
+            prov.observersReady();
+
+            hash<string, hash<auto>> evs = observer.wait(2);
+            prov.stopEvents();
+            assertEq(expected_sha, SHA256(evs{dp_rep}.data));
+            assertEq(xlsx, evs{dp_rep}.data);
+            checkDeclaredVsDeliveredEventType(prov, evs{dp_rep}, "binary");
+            assertEq(binary(), evs{dp_emp}.data);
+            checkDeclaredVsDeliveredEventType(prov, evs{dp_emp}, "binary");
+        }
+    }
+
+    #! qore issue #9350: default text mode (binary=False) is unchanged and applies encoding
+    sftpPollerTextModeAndEncodingTest() {
+        SFTPClient setup = getClient();
+        string nd = sprintf("%s/", get_random_string());
+        if (m_options.dir) {
+            nd = sprintf("%s/%s/", m_options.dir, get_random_string());
+        }
+        setup.mkdir(nd);
+        on_exit {
+            foreach string fn in (("utf8.txt", "latin1.txt", "empty.txt")) {
+                try {
+                    setup.removeFile(nd + fn);
+                } catch () {
+                }
+            }
+            try {
+                setup.rmdir(nd);
+            } catch () {
+            }
+        }
+        string utf8_text = "héllo 世界\r\nline2\n";
+        binary latin1_bytes = <636166e90a>; # "café\n" in ISO-8859-1
+        setup.putFile(binary(utf8_text), nd + "utf8.txt");
+        setup.putFile(latin1_bytes, nd + "latin1.txt");
+        setup.putFile(binary(), nd + "empty.txt");
+
+        # 1. SftpPoller default (binary omitted -> False), explicit binary=False, binary=NOTHING, and encoding=""
+        foreach hash<auto> extra in ({}, {"binary": False}, {"binary": NOTHING}, {"encoding": ""}) {
+            NameSftpPoller poller(getClient(), {
+                "path": nd,
+                "mask": "utf8.txt",
+            } + extra);
+            assertTrue(poller.runOnce());
+            assertEq(1, poller.events.size());
+            assertEq("string", poller.events[0].data.type());
+            assertEq("UTF-8", get_encoding(poller.events[0].data));
+            assertEq(utf8_text, poller.events[0].data);
+            assertEq("UTF-8", get_encoding(poller.getTextFile("utf8.txt")));
+        }
+
+        # 2. SftpPoller text mode with explicit ISO-8859-1 encoding + empty file
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": nd,
+                "mask": "latin1.txt",
+                "encoding": "ISO-8859-1",
+            });
+            assertTrue(poller.runOnce());
+            assertEq(1, poller.events.size());
+            assertEq("string", poller.events[0].data.type());
+            assertEq("ISO-8859-1", get_encoding(poller.events[0].data));
+            assertEq(latin1_bytes, binary(poller.events[0].data));
+            assertEq("café\n", convert_encoding(poller.events[0].data, "UTF-8"));
+        }
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": nd,
+                "mask": "empty.txt",
+                "encoding": "ISO-8859-1",
+            });
+            assertTrue(poller.runOnce());
+            assertEq(1, poller.events.size());
+            assertEq("string", poller.events[0].data.type());
+            assertEq("ISO-8859-1", get_encoding(poller.events[0].data));
+            assertEq("", poller.events[0].data);
+        }
+
+        # 3. SftpDelayedPollerDataProvider default (binary omitted -> False), explicit binary=False, and binary=NOTHING
+        string tag = get_random_string(8);
+        string dp_utf8 = sprintf("dp_%s_utf8.txt", tag);
+        string dp_latin1 = sprintf("dp_%s_latin1.txt", tag);
+        setup.putFile(binary(utf8_text), dp_utf8);
+        setup.putFile(latin1_bytes, dp_latin1);
+        on_exit {
+            foreach string fn in ((dp_utf8, dp_latin1)) {
+                try {
+                    setup.removeFile(fn);
+                } catch () {
+                }
+            }
+        }
+        foreach hash<auto> extra in ({}, {"binary": False}, {"binary": NOTHING}) {
+            SftpEventObserver observer();
+            SftpDelayedPollerDataProvider prov(getDataProviderBaseOpts(setup) + {
+                "mask": dp_utf8,
+            } + extra);
+            prov.registerObserver(observer);
+            on_exit prov.stopEvents();
+            prov.observersReady();
+
+            hash<string, hash<auto>> evs = observer.wait(1);
+            prov.stopEvents();
+            assertEq(utf8_text, evs{dp_utf8}.data);
+            assertEq("UTF-8", get_encoding(evs{dp_utf8}.data));
+            checkDeclaredVsDeliveredEventType(prov, evs{dp_utf8}, "string");
+        }
+        {
+            SftpEventObserver observer();
+            SftpDelayedPollerDataProvider prov(getDataProviderBaseOpts(setup) + {
+                "mask": dp_latin1,
+                "binary": False,
+                "encoding": "ISO-8859-1",
+            });
+            prov.registerObserver(observer);
+            on_exit prov.stopEvents();
+            prov.observersReady();
+
+            hash<string, hash<auto>> evs = observer.wait(1);
+            prov.stopEvents();
+            assertEq("ISO-8859-1", get_encoding(evs{dp_latin1}.data));
+            assertEq(latin1_bytes, binary(evs{dp_latin1}.data));
+            assertEq("café\n", convert_encoding(evs{dp_latin1}.data, "UTF-8"));
+            checkDeclaredVsDeliveredEventType(prov, evs{dp_latin1}, "string");
+        }
+    }
+
+    #! qore issue #9350: option parity, event type info, and negative validation
+    sftpPollerBinaryOptionParityAndNegTest() {
+        assertTrue(SftpPollerDataProviderBase::ConstructorOptions.hasKey("binary"));
+        assertEq("bool", SftpPollerDataProviderBase::ConstructorOptions."binary".type[0].getName());
+        assertEq(False, SftpPollerDataProviderBase::ConstructorOptions."binary".default_value);
+        assertTrue(SftpPollerDataProviderBase::ConstructorOptions.hasKey("encoding"));
+        assertEq("string", SftpPollerDataProviderBase::ConstructorOptions.encoding.type[0].getName());
+
+        hash<DataProviderActionInfo> action = DataProviderActionCatalog::getAppActionEx(SftpPoller::AppName,
+            "sftp-file-event");
+        assertTrue(action.options.hasKey("binary"));
+        assertEq(False, action.options."binary".default_value);
+        assertTrue(action.options.hasKey("encoding"));
+
+        assertEq("data", SftpPollerFileEventInfoDataType.getField("data").getType().getName());
+        assertEq("binary", SftpPollerBinaryFileEventInfoDataType.getField("data").getType().getName());
+        assertEq("string", SftpPollerTextFileEventInfoDataType.getField("data").getType().getName());
+        foreach list<auto> pair in ((
+            (SftpPollerBinaryFileEventInfoDataType, "binary"),
+            (SftpPollerTextFileEventInfoDataType, "string"),
+        )) {
+            AbstractDataProviderType rt = Serializable::deserialize(pair[0].serialize());
+            assertEq(pair[1], rt.getField("data").getType().getName());
+        }
+
+        # SftpPollerDataProvider (eager) event type info reflects binary vs string
+        SFTPClient setup = getClient();
+        string no_match_mask = sprintf("no_match_%s.never", get_random_string(12));
+        {
+            SftpPollerDataProvider ep_bin(getDataProviderBaseOpts(setup) + {
+                "mask": no_match_mask,
+                "binary": True,
+            });
+            on_exit delete ep_bin;
+            assertEq("binary", ep_bin.getEventTypes(){EVENT_SFTP_FILE}.type.getField("data").getType().getName());
+            assertEq("binary", ep_bin.getEventTypesWithOptions({"binary": NOTHING}){EVENT_SFTP_FILE}.type
+                .getField("data").getType().getName());
+            assertEq("string", ep_bin.getEventTypesWithOptions({"binary": False}){EVENT_SFTP_FILE}.type
+                .getField("data").getType().getName());
+            assertEq("string", ep_bin.getEventTypesWithOptions({"binary": {"type": "bool", "value": False}}){EVENT_SFTP_FILE}.type
+                .getField("data").getType().getName());
+            assertEq("binary", ep_bin.getEventTypesWithOptions({"binary": True}){EVENT_SFTP_FILE}.type
+                .getField("data").getType().getName());
+            assertEq("string", ep_bin.getEventInfoWithOptions(EVENT_SFTP_FILE, {"binary": False}).type
+                .getField("data").getType().getName());
+            assertThrows("OPTION-ERROR", sub () {
+                ep_bin.getEventTypesWithOptions({"binary": "false"});
+            });
+            assertThrows("INVALID-EVENT", sub () {
+                ep_bin.getEventInfoWithOptions("no-such-event", {"binary": True});
+            });
+        }
+        {
+            SftpPollerDataProvider ep_def(getDataProviderBaseOpts(setup) + {"mask": no_match_mask});
+            on_exit delete ep_def;
+            assertEq("string", ep_def.getEventTypes(){EVENT_SFTP_FILE}.type.getField("data").getType().getName());
+            assertEq("binary", ep_def.getEventTypesWithOptions({"binary": True}){EVENT_SFTP_FILE}.type
+                .getField("data").getType().getName());
+            assertEq("binary", ep_def.getEventInfoWithOptions(EVENT_SFTP_FILE, {"binary": True}).type
+                .getField("data").getType().getName());
+        }
+
+        # Negative validation
+        foreach auto bad_bin in (("yes", 1, ("a",))) {
+            assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "binary", sub () {
+                new NameSftpPoller(getClient(), {"binary": bad_bin});
+            }, NOTHING, sprintf("SFTPClient constructor rejects binary=%y", bad_bin));
+            assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "binary", sub () {
+                new NameSftpPoller({"host": "localhost", "binary": bad_bin});
+            }, NOTHING, sprintf("hash constructor rejects binary=%y", bad_bin));
+        }
+        foreach auto bad_enc in ((123, True, ("UTF-8",))) {
+            assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "encoding", sub () {
+                new NameSftpPoller(getClient(), {"encoding": bad_enc});
+            }, NOTHING, sprintf("SFTPClient constructor rejects encoding=%y", bad_enc));
+            assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "encoding", sub () {
+                new NameSftpPoller({"host": "localhost", "encoding": bad_enc});
+            }, NOTHING, sprintf("hash constructor rejects encoding=%y", bad_enc));
+        }
+        assertThrows("OPTION-VALUE-ERROR", sub () {
+            new SftpDelayedPollerDataProvider(getDataProviderBaseOpts(setup) + {"binary": "not-a-bool"});
+        }, NOTHING, "data provider rejects non-boolean binary");
+        assertThrows("OPTION-VALUE-ERROR", sub () {
+            new SftpDelayedPollerDataProvider(getDataProviderBaseOpts(setup) + {"encoding": 123});
+        }, NOTHING, "data provider rejects non-string encoding");
     }
 
     #! issue #3377: an empty "regex_mask" matches every file with both constructors
