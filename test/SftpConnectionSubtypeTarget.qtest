@@ -77,6 +77,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
             file.write("test\n");
         }
 
+        addTestCase("SFTP polling masks select complete filenames", \filenameMasks());
         addTestCase("the provider is created from the connection's values", \connectionValuesTest());
         addTestCase("a url naming another target is refused", \otherUrlTest());
         addTestCase("a url naming the connection's target is accepted", \sameUrlTest());
@@ -353,6 +354,24 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         }
         # the caller gives the key file as the connection's option gives it
         checkRefused(conn, {"keyfile": ENV.HOME + "/" + name}, "keyfile");
+    }
+
+    private filenameMasks() {
+        SftpConnection conn = getConnection();
+        list<string> names = ("x.csv", "x.csv.part", "x.csv.done", "xcsv", "X.CSV", "a+b.csv", "a(1).csv",
+            "a1.csv", "a2.csv");
+        foreach auto row in ((
+            ({"mask": "*.csv"}, ("x.csv", "a+b.csv", "a(1).csv", "a1.csv", "a2.csv")),
+            ({"mask": "a+b.csv"}, ("a+b.csv",)),
+            ({"mask": "a(1).csv"}, ("a(1).csv",)),
+            ({"mask": "a?.csv"}, ("a1.csv", "a2.csv")),
+            ({"mask": "a[!2].csv"}, ("a1.csv",)),
+            ({"mask": "^a[12]\\.csv$", "regex": True}, ("a1.csv", "a2.csv")),
+        )) {
+            AbstractDataProvider provider = create(conn, row[0]);
+            string mask = getPollerValues(provider).mask;
+            assertEq(row[1], (select names, regex($1, mask)), sprintf("%y", row[0]));
+        }
     }
 
     tuningOptionsTest() {

@@ -4,6 +4,10 @@
 
     @tableofcontents
 
+    @section ssh2v211 ssh2 Module Version 2.1.1
+    - SFTP file polling now uses shell globs over the entire filename. A dot, plus sign or parenthesis in a mask
+      matches that literal character. SftpPoller 1.7 requires Util 3.2 (<a href="https://github.com/qoretechnologies/qore/issues/9343">issue 9343</a>).
+
     @section ssh2v210 ssh2 Module Version 2.1.0
     - Added per-object SSH host key pinning: @ref Qore::SSH2::SSH2Base::setExpectedHostKey()
       "SSH2Base::setExpectedHostKey()" accepts only the server key with a given OpenSSH SHA256 fingerprint and raises
