@@ -33,7 +33,7 @@
 %requires DataProvider
 
 module SftpPollerUtil {
-    version = "1.5";
+    version = "1.6";
     desc = "SftpPollerUtil module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -61,6 +61,13 @@ module SftpPollerUtil {
 */
 
 /** @page sftppollerutilreleasenotes SftpPollerUtil Release Notes
+
+    @section sftppollerutilv1_6 Version 1.6
+    - added an optional \a data_type parameter to @ref SftpPoller::SftpPollerFileEventInfoDataType::constructor()
+      and exported @ref SftpPoller::SftpPollerBinaryFileEventInfoDataType and
+      @ref SftpPoller::SftpPollerTextFileEventInfoDataType so SFTP poller data providers declare the exact
+      \c data field type (\c binary or \c string) for their configured \c binary mode
+      (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>)
 
     @section sftppollerutilv15 Version 1.5
     - Added the optional verified acquisition receipt to file events.
@@ -188,9 +195,10 @@ public class SftpPollerFileEventInfoDataType inherits HashDataType {
             "data": {
                 "display_name": "File data",
                 "short_desc": "The file's data",
-                "desc": "The file's data; this will be a string unless the `binary` option is set to `True`, in "
-                    "which case this key is assigned to the files binary data; this hash key is only present if "
-                    "`skip_file_content_retrieval` was `False` in the `SftpPoller::constructor()` option hash",
+                "desc": "The file's data; this will be a `string` by default (`binary` = `False`), or `binary` when "
+                    "the `binary` option is set to `True`; this hash key is only present if "
+                    "`skip_file_content_retrieval` was `False` and `local_dir` was not set in the "
+                    "`SftpPoller::constructor()` option hash",
             },
             "filepath": {
                 "display_name": "Remote path",
@@ -244,9 +252,14 @@ public class SftpPollerFileEventInfoDataType inherits HashDataType {
     }
 
     #! Creates the type
-    constructor() {
+    /** @param data_type optional explicit type for the \c data field (ex: \c BinaryType or \c StringType);
+        when omitted, the \c data field uses the hashdecl's \c data type (accepting either \c string or \c binary)
+
+        @since SftpPollerUtil 1.6 added the optional \a data_type parameter
+    */
+    constructor(*Type data_type) {
         addQoreFields(map {$1.getName(): Fields{$1.getName()} + {
-            "type": $1.getType(),
+            "type": ($1.getName() == "data" && data_type) ? data_type : $1.getType(),
         }}, TypedHash::forName("SftpPoller::SftpPollerFileEventInfo").getMembers());
     }
 }
@@ -264,8 +277,18 @@ public const RS_MOVED = "MOVED";
 public const RS_NONE = "NONE";
 #/@}
 
-#! FTP poller event type constant
+#! SFTP poller event type constant
 public const SftpPollerFileEventInfoDataType = new SftpPollerFileEventInfoDataType();
+
+#! SFTP poller event type constant when \c binary is @ref Qore::True "True" (\c data is \c binary)
+/** @since SftpPollerUtil 1.6
+*/
+public const SftpPollerBinaryFileEventInfoDataType = new SftpPollerFileEventInfoDataType(BinaryType);
+
+#! SFTP poller event type constant when \c binary is @ref Qore::False "False" (\c data is \c string)
+/** @since SftpPollerUtil 1.6
+*/
+public const SftpPollerTextFileEventInfoDataType = new SftpPollerFileEventInfoDataType(StringType);
 
 #! SftpPoller file event hash
 public hashdecl SftpPollerFileEventInfo {
@@ -308,9 +331,10 @@ public hashdecl SftpPollerFileEventInfo {
     string perm;
 
     #! the file's data
-    /** @note This will be a string unless the \a "binary" option is set to @ref Qore::True "True", in which case this
-        key is assigned to the files binary data; this hash key is only present if \c skip_file_content_retrieval was
-        @ref False in the options to \c SftpPoller::constructor()
+    /** @note This will be a \c string by default (\c "binary" = @ref Qore::False "False"), or \c binary when the
+        \c "binary" option is set to @ref Qore::True "True"; this hash key is only present if
+        \c skip_file_content_retrieval was @ref False and \c local_dir was not set in the options to
+        \c SftpPoller::constructor()
     */
     data data;
 

@@ -35,6 +35,30 @@
           "source": "Use an atomic transfer mechanism with `local_dir` where remote files are first moved to a temporary location and then moved to the final location when they have been fully transferred.\n\nThis ensures that files will never be read until they are fully transferred",
           "message": "원격 파일을 먼저 임시 위치로 이동한 다음 완전 전송되었을 때 최종 위치로 이동하는 `local_dir`의 원자적 전송 메커니즘을 사용합니다.\n\n이렇게 하면 파일이 완전히 전송될 때까지 절대로 읽히지 않습니다."
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.display_name": {
+          "source": "Binary mode",
+          "message": "바이너리 모드"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.short_desc": {
+          "source": "Deliver polled file contents as binary data",
+          "message": "폴링된 파일 내용을 바이너리 데이터로 전달"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YmluYXJ5.desc": {
+          "source": "If `true`, polled file contents are delivered in the event `data` field as `binary` data with the exact bytes from the server; if `false` (the default for `SftpPoller`), file contents are delivered as a `string` (using `encoding` if set). Note that `FtpPoller` defaults to `true`",
+          "message": "`true`인 경우 폴링된 파일 내용이 서버의 정확한 바이트 그대로 `binary` 데이터로 이벤트의 `data` 필드에 전달됩니다. `false`(`SftpPoller` 기본값)인 경우 파일 내용이 `string`으로 전달됩니다(`encoding`이 설정된 경우 이를 사용). 참고로 `FtpPoller`의 기본값은 `true`입니다"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.display_name": {
+          "source": "Text encoding",
+          "message": "텍스트 인코딩"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.short_desc": {
+          "source": "The character encoding for text files when binary mode is disabled",
+          "message": "바이너리 모드가 비활성화된 경우 텍스트 파일의 문자 인코딩"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZW5jb2Rpbmc.desc": {
+          "source": "The character encoding to tag file `data` strings with when `binary` is `false` (the default); ignored when `binary` is `true`",
+          "message": "`binary`가 `false`(기본값)일 때 파일 `data` 문자열에 지정할 문자 인코딩입니다. `binary`가 `true`이면 무시됩니다"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.YXRvbWljX3RyYW5zZmVy.display_name": {
           "source": "Atomic file transfer",
           "message": "원자적 파일 전송"
