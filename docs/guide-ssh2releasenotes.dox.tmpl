@@ -4,12 +4,24 @@
 
     @tableofcontents
 
+    @section ssh2v212 ssh2 Module Version 2.1.2
+    - Fixed @ref SftpPoller::SftpPoller::checkRemotePath() "SftpPoller::checkRemotePath()" and multi-directory
+      polling so absolute remote paths are used as given instead of prepending the connection's root path
+      (<a href="https://github.com/qoretechnologies/qore/issues/9360">qore issue 9360</a>).
+    - Validated the \c encoding option in @ref SftpPoller::SftpPoller "SftpPoller" at construction so unknown
+      character encodings raise \c SFTPPOLLER-CONSTRUCTOR-ARG-ERROR, guarded
+      @ref SftpPoller::SftpPoller::getFiles() "SftpPoller::getFiles()" against empty/missing directory listings,
+      and documented that the default data provider event \c data field type narrowed from \c data to \c string
+      (matching \c SftpPoller's \c binary = \c False default)
+      (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>).
+
     @section ssh2v211 ssh2 Module Version 2.1.1
     - Added the \c binary (\c bool, default \c False; note that \c FtpPoller defaults to \c True) and \c encoding
       (\c *string) options to @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
       @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider", updated
       @ref SftpPoller::SftpPoller::getRemoteFileData() to apply \c encoding in text mode, and updated the data
-      providers' event type info to reflect \c binary vs \c string for the \c data field
+      providers' event type info so the \c data field narrows from \c data to \c string by default (or \c binary
+      when \c binary = \c True)
       (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>).
 
     @section ssh2v210 ssh2 Module Version 2.1.0
