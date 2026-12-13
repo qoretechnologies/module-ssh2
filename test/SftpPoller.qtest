@@ -266,6 +266,8 @@ class SftpPollerTest inherits QUnit::Test {
         addTestCase("text mode unchanged and encoding handling", \sftpPollerTextModeAndEncodingTest());
         addTestCase("binary option parity, event type info, and negative validation",
             \sftpPollerBinaryOptionParityAndNegTest());
+        addTestCase("absolute, relative, and root remote paths (qore#9360)",
+            \sftpPollerAbsoluteAndRelativePathsTest());
 
         uri = m_options.uri ?? shift ARGV ?? sprintf("%s@localhost", getusername());
 
@@ -501,8 +503,7 @@ class SftpPollerTest inherits QUnit::Test {
         return payload;
     }
 
-    #! builds an sftp:// URL for the test server login directory (without path, since SftpPoller::checkRemotePath
-    #! prepends rootSftpPath to URL paths)
+    #! builds an sftp:// URL for the test server login directory (without path)
     private string getDataProviderUrl(SFTPClient client) {
         hash<auto> info = client.info();
         string auth = info.ssh2user;
@@ -962,6 +963,153 @@ class SftpPollerTest inherits QUnit::Test {
             # Validation must not register unknown encoding names in Qore's global encoding registry
             assertNothing(get_known_encoding(unknown_enc),
                 sprintf("unknown encoding %y was not registered globally", unknown_enc));
+        }
+    }
+
+    #! qore issue #9360: absolute remote paths are used as given, relative paths resolve against rootSftpPath, and "."
+    #! polls the root directory itself
+    sftpPollerAbsoluteAndRelativePathsTest() {
+        SFTPClient setup = getClient();
+        setup.connect();
+        string root_path = setup.path();
+        string tag = get_random_string(8);
+        string rel1 = sprintf("abs_test_%s_1", tag);
+        string rel2 = sprintf("abs_test_%s_2", tag);
+        if (m_options.dir) {
+            rel1 = sprintf("%s/%s", m_options.dir, rel1);
+            rel2 = sprintf("%s/%s", m_options.dir, rel2);
+        }
+        string abs1 = rel1.startsWith("/") ? rel1
+            : ((root_path.endsWith("/") ? root_path : (root_path + "/")) + rel1);
+        string root_fn = sprintf("root_test_%s.txt", tag);
+        setup.mkdir(rel1);
+        setup.mkdir(rel2);
+        setup.putFile("from-abs", rel1 + "/abs.txt");
+        setup.putFile("from-rel", rel2 + "/rel.txt");
+        setup.putFile("from-root", root_fn);
+        on_exit {
+            foreach string fn in ((rel1 + "/abs.txt", rel2 + "/rel.txt", root_fn)) {
+                try {
+                    setup.removeFile(fn);
+                } catch () {
+                }
+            }
+            foreach string d in ((rel1, rel2)) {
+                try {
+                    setup.rmdir(d);
+                } catch () {
+                }
+            }
+        }
+
+        # 1. Absolute path via SftpPoller (both writable=False and writable=True), including trailing slash
+        foreach bool wr in ((False, True)) {
+            NameSftpPoller poller(getClient(), {
+                "path": abs1,
+                "mask": "abs.txt",
+                "writable": wr,
+            });
+            assertTrue(poller.runOnce(), sprintf("absolute path writable=%y", wr));
+            assertEq(1, poller.events.size());
+            assertEq("from-abs", poller.events[0].data);
+            assertEq(abs1 + "/abs.txt", poller.events[0].filepath);
+            # Root path "/" is accepted as an absolute directory by checkRemotePath()
+            poller.checkRemotePath("/", False);
+        }
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": abs1 + "/",
+                "mask": "abs.txt",
+                "writable": True,
+            });
+            assertTrue(poller.runOnce(), "trailing-slash absolute path writable=True");
+            assertEq(1, poller.events.size());
+            assertEq("from-abs", poller.events[0].data);
+            assertEq(abs1 + "/abs.txt", poller.events[0].filepath, "no double slash in filepath");
+        }
+
+        # 2. Absolute path in SftpDelayedPollerDataProvider URL
+        {
+            SftpEventObserver observer();
+            hash<auto> opts = getDataProviderBaseOpts(setup) + {
+                "url": getDataProviderUrl(setup) + abs1,
+                "mask": "abs.txt",
+                "binary": True,
+            };
+            SftpDelayedPollerDataProvider prov(opts);
+            prov.registerObserver(observer);
+            on_exit prov.stopEvents();
+            prov.observersReady();
+
+            hash<string, hash<auto>> evs = observer.wait(1);
+            prov.stopEvents();
+            assertEq(binary("from-abs"), evs{"abs.txt"}.data, "data provider polls absolute URL path");
+        }
+
+        # 3. Relative path with writable=True
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": rel2,
+                "mask": "rel.txt",
+                "writable": True,
+            });
+            assertTrue(poller.runOnce(), "relative path writable=True");
+            assertEq(1, poller.events.size());
+            assertEq("from-rel", poller.events[0].data);
+            assertEq(rel2 + "/rel.txt", poller.events[0].filepath);
+        }
+
+        # 4. Root directory itself (".") with writable=True
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": ".",
+                "mask": root_fn,
+                "writable": True,
+            });
+            assertTrue(poller.runOnce(), "root '.' path writable=True");
+            assertEq(1, poller.events.size());
+            assertEq("from-root", poller.events[0].data);
+            assertEq(root_fn, poller.events[0].filepath);
+        }
+
+        # 5. Multi-directory polling mixing absolute, relative, and root "." paths in both orders
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": (abs1, rel2),
+                "mask": "*.txt",
+                "writable": True,
+            });
+            assertTrue(poller.runOnce(), "multi-dir absolute -> relative");
+            assertEq(("abs.txt", "rel.txt"), sort(map $1.name, poller.events));
+        }
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": (rel2, abs1),
+                "mask": "*.txt",
+                "writable": True,
+            });
+            assertTrue(poller.runOnce(), "multi-dir relative -> absolute");
+            assertEq(("abs.txt", "rel.txt"), sort(map $1.name, poller.events));
+        }
+        {
+            NameSftpPoller poller(getClient(), {
+                "path": (abs1, "."),
+                "regex_mask": sprintf("^(?:abs\\.txt|%s)$", regex_escape(root_fn)),
+                "writable": True,
+            });
+            assertTrue(poller.runOnce(), "multi-dir absolute -> root '.'");
+            assertEq(sort(("abs.txt", root_fn)), sort(map $1.name, poller.events));
+        }
+
+        # 6. Nonexistent absolute path fails with REMOTE-DIR-ERROR showing the exact path (not doubled with rootSftpPath)
+        #    (multi-dir skips single-dir chdir in setup() so checkRemotePath() runs directly on missing_abs)
+        string missing_abs = abs1 + "/does_not_exist";
+        try {
+            new NameSftpPoller(getClient(), {"path": (abs1, missing_abs)});
+            fail("expected REMOTE-DIR-ERROR for missing absolute path");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("REMOTE-DIR-ERROR", ex.err);
+            assertEq(sprintf("%s: path does not exist", missing_abs), ex.desc);
         }
     }
 

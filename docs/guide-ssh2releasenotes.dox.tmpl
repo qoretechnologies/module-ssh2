@@ -5,6 +5,9 @@
     @tableofcontents
 
     @section ssh2v212 ssh2 Module Version 2.1.2
+    - Fixed @ref SftpPoller::SftpPoller::checkRemotePath() "SftpPoller::checkRemotePath()" and multi-directory
+      polling so absolute remote paths are used as given instead of prepending the connection's root path
+      (<a href="https://github.com/qoretechnologies/qore/issues/9360">qore issue 9360</a>).
     - Validated the \c encoding option in @ref SftpPoller::SftpPoller "SftpPoller" at construction so unknown
       character encodings raise \c SFTPPOLLER-CONSTRUCTOR-ARG-ERROR, guarded
       @ref SftpPoller::SftpPoller::getFiles() "SftpPoller::getFiles()" against empty/missing directory listings,
