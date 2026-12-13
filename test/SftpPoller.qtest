@@ -657,6 +657,81 @@ class SftpPollerTest inherits QUnit::Test {
             assertEq(binary(), evs{dp_emp}.data);
             checkDeclaredVsDeliveredEventType(prov, evs{dp_emp}, "binary");
         }
+
+        # 4. SftpDelayedPollerDataProvider with binary=True and DELETE disposition (byte-exact + remote deleted)
+        {
+            string tag = get_random_string(8);
+            string dp_del = sprintf("dp_%s_del.xlsx", tag);
+            setup.putFile(xlsx, dp_del);
+            on_exit {
+                try {
+                    setup.removeFile(dp_del);
+                } catch () {
+                }
+            }
+            assertTrue(exists setup.stat(dp_del), "DELETE premise: remote file exists before poll");
+
+            SftpEventObserver observer();
+            SftpDelayedPollerDataProvider prov(getDataProviderBaseOpts(setup) + {
+                "mask": dp_del,
+                "binary": True,
+                "remote_file_disposition": "DELETE",
+            });
+            prov.registerObserver(observer);
+            on_exit prov.stopEvents();
+            prov.observersReady();
+
+            hash<string, hash<auto>> evs = observer.wait(1);
+            prov.stopEvents();
+            assertEq(expected_sha, SHA256(evs{dp_del}.data), "DELETE binary SHA-256");
+            assertEq(xlsx, evs{dp_del}.data, "DELETE binary exact bytes");
+            checkDeclaredVsDeliveredEventType(prov, evs{dp_del}, "binary");
+            assertNothing(setup.stat(dp_del), "DELETE removed remote file");
+        }
+
+        # 5. SftpDelayedPollerDataProvider with binary=True and MOVE disposition (byte-exact + remote archived)
+        {
+            string tag = get_random_string(8);
+            string arch_dir = sprintf("arch_%s", tag);
+            string dp_move = sprintf("dp_%s_move.xlsx", tag);
+            string moved_path = arch_dir + "/" + dp_move;
+            setup.mkdir(arch_dir);
+            setup.putFile(xlsx, dp_move);
+            on_exit {
+                foreach string fn in ((dp_move, moved_path)) {
+                    try {
+                        setup.removeFile(fn);
+                    } catch () {
+                    }
+                }
+                try {
+                    setup.rmdir(arch_dir);
+                } catch () {
+                }
+            }
+            assertTrue(exists setup.stat(dp_move), "MOVE premise: source file exists before poll");
+            assertNothing(setup.stat(moved_path), "MOVE premise: archive target does not exist before poll");
+
+            SftpEventObserver observer();
+            SftpDelayedPollerDataProvider prov(getDataProviderBaseOpts(setup) + {
+                "mask": dp_move,
+                "binary": True,
+                "remote_file_disposition": "MOVE",
+                "remote_file_move_target": arch_dir + "/%s",
+            });
+            prov.registerObserver(observer);
+            on_exit prov.stopEvents();
+            prov.observersReady();
+
+            hash<string, hash<auto>> evs = observer.wait(1);
+            prov.stopEvents();
+            assertEq(expected_sha, SHA256(evs{dp_move}.data), "MOVE binary SHA-256");
+            assertEq(xlsx, evs{dp_move}.data, "MOVE binary exact bytes");
+            checkDeclaredVsDeliveredEventType(prov, evs{dp_move}, "binary");
+            assertNothing(setup.stat(dp_move), "MOVE removed original file");
+            assertTrue(exists setup.stat(moved_path), "MOVE created archived file");
+            assertEq(expected_sha, SHA256(setup.getFile(moved_path)), "MOVE archived file bytes match SHA-256");
+        }
     }
 
     #! qore issue #9350: default text mode (binary=False) is unchanged and applies encoding
@@ -860,6 +935,34 @@ class SftpPollerTest inherits QUnit::Test {
         assertThrows("OPTION-VALUE-ERROR", sub () {
             new SftpDelayedPollerDataProvider(getDataProviderBaseOpts(setup) + {"encoding": 123});
         }, NOTHING, "data provider rejects non-string encoding");
+        # Unknown character encoding names are rejected at construction (qore#9350)
+        foreach string unknown_enc in (("NOPE", "BOGUS-ENCODING-XYZ")) {
+            try {
+                new NameSftpPoller(getClient(), {"encoding": unknown_enc});
+                fail(sprintf("expected SFTPPOLLER-CONSTRUCTOR-ARG-ERROR for encoding=%y", unknown_enc));
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", ex.err);
+                assertRegex("encoding", ex.desc);
+            }
+            try {
+                new NameSftpPoller({"host": "localhost", "encoding": unknown_enc});
+                fail(sprintf("expected SFTPPOLLER-CONSTRUCTOR-ARG-ERROR for encoding=%y", unknown_enc));
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", ex.err);
+                assertRegex("encoding", ex.desc);
+            }
+            try {
+                new SftpDelayedPollerDataProvider(getDataProviderBaseOpts(setup) + {"encoding": unknown_enc});
+                fail(sprintf("expected SFTPPOLLER-CONSTRUCTOR-ARG-ERROR on data provider for encoding=%y",
+                    unknown_enc));
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", ex.err);
+                assertRegex("encoding", ex.desc);
+            }
+            # Validation must not register unknown encoding names in Qore's global encoding registry
+            assertNothing(get_known_encoding(unknown_enc),
+                sprintf("unknown encoding %y was not registered globally", unknown_enc));
+        }
     }
 
     #! issue #3377: an empty "regex_mask" matches every file with both constructors

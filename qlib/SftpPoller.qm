@@ -34,7 +34,7 @@
 %requires DataProvider >= 3.13
 
 module SftpPoller {
-    version = "1.7";
+    version = "1.8";
     desc = "SftpPoller module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -164,13 +164,21 @@ poller.waitStop();
 
 /** @page sftppollerreleasenotes SftpPoller Release Notes
 
+    @section sftppollerv1_8 Version 1.8
+    - validated the \c encoding option at construction so unknown character encoding names raise
+      \c SFTPPOLLER-CONSTRUCTOR-ARG-ERROR, guarded @ref SftpPoller::SftpPoller::getFiles() "SftpPoller::getFiles()"
+      against empty/missing directory listings, and noted that the default data provider event \c data field type
+      narrowed from \c data to \c string (matching \c binary = @ref Qore::False "False")
+      (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>)
+
     @section sftppollerv1_7 Version 1.7
     - added the \c binary (\c bool, default @ref Qore::False "False"; note that \c FtpPoller defaults to
       @ref Qore::True "True") and \c encoding (\c *string, used when \c binary is @ref Qore::False "False")
       constructor options to @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
       @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider", updated
       @ref SftpPoller::SftpPoller::getRemoteFileData() to apply \c encoding when reading text files, and updated
-      the data providers' event type info to reflect \c binary vs \c string for the event \c data field
+      the data providers' event type info so the event \c data field narrows from \c data to \c string by default
+      (or \c binary when \c binary is @ref Qore::True "True")
       (<a href="https://github.com/qoretechnologies/qore/issues/9350">qore issue 9350</a>)
 
     @section sftppollerv1_6 Version 1.6
@@ -768,6 +776,26 @@ public class SftpPoller {
         }
         if (exists conf.encoding && !conf.encoding.val()) {
             remove conf.encoding;
+        } else if (exists conf.encoding) {
+            # check against Qore's known encodings first so unknown names are not registered in the global encoding table
+            *string known_enc = get_known_encoding(conf.encoding);
+            if (!known_enc) {
+                throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("SftpPoller option \"encoding\" specifies unknown "
+                    "or unsupported character encoding %y", conf.encoding);
+            }
+            try {
+                # verify that the known encoding is supported by iconv on this platform
+                if (convert_encoding("a", known_enc).empty()) {
+                    throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("SftpPoller option \"encoding\" specifies "
+                        "unknown or unsupported character encoding %y", conf.encoding);
+                }
+            } catch (hash<ExceptionInfo> ex) {
+                if (ex.err == "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR") {
+                    rethrow;
+                }
+                throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("SftpPoller option \"encoding\" specifies unknown "
+                    "or unsupported character encoding %y: %s: %s", conf.encoding, ex.err, ex.desc);
+            }
         }
     }
 
@@ -1055,13 +1083,13 @@ public class SftpPoller {
     */
     list<hash<SftpPollerFileEventInfo>> getFiles(int sort = SftpPoller::SortNone, int order = SftpPoller::OrderAsc) {
         list<hash<SftpPollerFileEventInfo>> l =
-            map cast<hash<SftpPollerFileEventInfo>>($1),
+            (map cast<hash<SftpPollerFileEventInfo>>($1),
                 (commit_profile ? sftp.listExchangeDirectory(path[0], commit_profile == "hosted-immutable"
                     ? "hosted-immutable" : "openssh-posix", host_key_sha256, timeout) : sftp.listFull(NOTHING, timeout)),
-                $1.type == "REGULAR";
+                $1.type == "REGULAR") ?? ();
 
         if (commit_profile) {
-            l = select l, eligibleCommittedName($1.name);
+            l = (select l, eligibleCommittedName($1.name)) ?? ();
         }
 
         # remove all files that don't fit the mask

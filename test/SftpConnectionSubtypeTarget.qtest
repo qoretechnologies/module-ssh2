@@ -423,6 +423,13 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         assertThrows("OPTION-VALUE-ERROR", sub () {
             create(conn, {"encoding": 123});
         });
+        try {
+            create(conn, {"encoding": "NOPE"});
+            fail("expected SFTPPOLLER-CONSTRUCTOR-ARG-ERROR for unknown encoding");
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", ex.err);
+            assertRegex("encoding", ex.desc);
+        }
     }
 
     noSecretTest() {
