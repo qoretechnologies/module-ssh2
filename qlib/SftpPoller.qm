@@ -24,6 +24,7 @@
 
 # make sure we have the required qore version
 %requires qore >= 3.0
+%requires Util >= 3.2
 %requires(reexport) SftpPollerUtil >= 1.6
 %requires(reexport) ssh2 >= 2.1
 
@@ -165,6 +166,8 @@ poller.waitStop();
 /** @page sftppollerreleasenotes SftpPoller Release Notes
 
     @section sftppollerv1_8 Version 1.8
+    - glob masks now treat regex punctuation such as <tt>+</tt> and parentheses literally, and match the
+      entire filename. Explicit regex masks retain their existing semantics (<a href="https://github.com/qoretechnologies/qore/issues/9343">qore issue 9343</a>)
     - fixed @ref SftpPoller::SftpPoller::checkRemotePath() "SftpPoller::checkRemotePath()" and multi-directory
       polling so absolute remote paths (starting with <tt>/</tt>) are used as given instead of prepending the
       connection's root directory (<a href="https://github.com/qoretechnologies/qore/issues/9360">qore issue 9360</a>)
@@ -982,13 +985,7 @@ public class SftpPoller {
             return;
         }
 
-        # replace . -> \.
-        mask =~ s/\./\./g;
-        # replace ? -> .
-        mask =~ s/\?/./g;
-        # replace * -> .*
-        mask =~ s/\*/.*/g; #//; # previous comment needed only for broken emacs qore-mode syntax highlighting
-        mask = sprintf("^%s$", mask); #");
+        mask = Util::filename_glob_to_regex(mask);
     }
 
     #! retrieves a remote file and stores it to a local path

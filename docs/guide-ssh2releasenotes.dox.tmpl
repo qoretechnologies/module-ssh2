@@ -5,6 +5,8 @@
     @tableofcontents
 
     @section ssh2v212 ssh2 Module Version 2.1.2
+    - SFTP file polling now uses shell globs over the entire filename. A dot, plus sign or parenthesis in a mask
+      matches that literal character. SftpPoller 1.8 requires Util 3.2 (<a href="https://github.com/qoretechnologies/qore/issues/9343">qore issue 9343</a>).
     - Fixed @ref SftpPoller::SftpPoller::checkRemotePath() "SftpPoller::checkRemotePath()" and multi-directory
       polling so absolute remote paths are used as given instead of prepending the connection's root path
       (<a href="https://github.com/qoretechnologies/qore/issues/9360">qore issue 9360</a>).
