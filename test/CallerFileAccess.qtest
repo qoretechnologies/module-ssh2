@@ -275,6 +275,14 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
             }
         }
 
+        # an option with a value that is not a literal, in a location that the host's provider gets from a request
+        foreach string child in ("get-file-location", "create-file-location") {
+            SftpClientDataProvider dp({"url": Url});
+            assertEq("PARSE-ERROR", getProgram("nofs", mode).callFunction("request", dp, child,
+                common{child} + {"location": "file://" + input + "{encoding=(%EVAL=1+2)}"}),
+                "nofs lent location without a literal value " + child + " " + mode);
+        }
+
         # the local path of SftpPoller::getStoreFile() of a poller that the host created and lent
         # a poller with a commit profile does not connect when it is created
         HostSftpPoller poller(new SFTPClient(Url), {"local_dir": dir, "commit_profile": "openssh-sha256-name",

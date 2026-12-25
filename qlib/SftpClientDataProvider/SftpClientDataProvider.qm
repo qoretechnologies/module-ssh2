@@ -28,7 +28,7 @@
 
 %requires(reexport) DataProvider
 %requires(reexport) ssh2 >= 2.1
-%requires FileLocationHandler
+%requires FileLocationHandler >= 3.12
 
 module SftpClientDataProvider {
     version = "2.1";
