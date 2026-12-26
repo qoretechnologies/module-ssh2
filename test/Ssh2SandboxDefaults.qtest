@@ -2,7 +2,7 @@
 # -*- mode: qore; indent-tabs-mode: nil -*-
 
 %modern
-%requires ssh2 >= 2.0
+%requires ssh2 >= 2.2
 %requires QUnit
 
 %exec-class Ssh2SandboxDefaultsTest
@@ -16,6 +16,7 @@ class TrustedDefaultsSetter {
                 case "verify": SSH2Base::setDefaultVerifyHostKey(False); break;
                 case "policy": SSH2Base::setDefaultHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUseSession); break;
                 case "known_hosts": SSH2Base::setDefaultKnownHostsFile(""); break;
+                case "process_login": SSH2Base::setDefaultProcessLogin(!SSH2Base::getDefaultProcessLogin()); break;
             }
         };
     }
@@ -53,6 +54,8 @@ auto sub run(string code) {
         case \"known-hosts-file\": SSH2Base::setDefaultKnownHostsFile(\"/tmp/tenant-a-known-hosts\"); break;
         case \"known-hosts-none\": SSH2Base::setDefaultKnownHostsFile(\"\"); break;
         case \"known-hosts-default\": SSH2Base::setDefaultKnownHostsFile(); break;
+        case \"process-login-on\": SSH2Base::setDefaultProcessLogin(True); break;
+        case \"process-login-off\": SSH2Base::setDefaultProcessLogin(False); break;
     }
 }
 
@@ -70,6 +73,7 @@ hash<auto> sub client_defaults() {
     return {
         \"verify\": sc.getVerifyHostKey(),
         \"policy\": sc.getHostKeyPolicy(),
+        \"user\": sc.getUser(),
     };
 }
 ";
@@ -90,6 +94,8 @@ hash<auto> sub client_defaults() {
         #! the default host key policy (an Ssh2HostKeyPolicy value)
         int policy;
         *string known_hosts;
+        #! whether new clients can log in as the user running the process
+        bool process_login;
     }
 
     constructor() : Test("Ssh2SandboxDefaultsTest", "1.0", \ARGV, MyOpts) {
@@ -99,6 +105,8 @@ hash<auto> sub client_defaults() {
         addTestCase("sandboxed code cannot make the host key policy less strict", \policyTest());
         addTestCase("sandboxed code can make the defaults stricter", \stricterTest());
         addTestCase("sandboxed code cannot change the known_hosts file", \knownHostsTest());
+        addTestCase("sandboxed code cannot change the process login default", \processLoginSandboxTest());
+        addTestCase("without the process login a client has only the login it is given", \processLoginTest());
         addTestCase("trusted code can change the defaults", \trustedTest());
         addTestCase("trusted code acting for sandboxed code cannot weaken the defaults", \trustedForTenantTest());
         addTestCase("a policy barrier of trusted code does not let it weaken the defaults for sandboxed code",
@@ -110,17 +118,20 @@ hash<auto> sub client_defaults() {
         verify = SSH2Base::getDefaultVerifyHostKey();
         policy = SSH2Base::getDefaultHostKeyPolicy();
         known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        process_login = SSH2Base::getDefaultProcessLogin();
     }
 
     setUp() {
         SSH2Base::setDefaultVerifyHostKey(True);
         SSH2Base::setDefaultHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUse);
+        SSH2Base::setDefaultProcessLogin(True);
     }
 
     globalTearDown() {
         SSH2Base::setDefaultVerifyHostKey(verify);
         SSH2Base::setDefaultHostKeyPolicy(policy);
         SSH2Base::setDefaultKnownHostsFile(known_hosts);
+        SSH2Base::setDefaultProcessLogin(process_login);
     }
 
     verifyTest() {
@@ -173,6 +184,42 @@ hash<auto> sub client_defaults() {
         }
     }
 
+    processLoginSandboxTest() {
+        Program a = tenant("a");
+        foreach bool value in ((True, False)) {
+            SSH2Base::setDefaultProcessLogin(value);
+            foreach string code in (("process-login-on", "process-login-off")) {
+                assertThrows("SANDBOX-REGISTRATION-ERROR", \a.callFunction(), ("run", code), code);
+                assertEq(value, SSH2Base::getDefaultProcessLogin(), code + ": the default is unchanged");
+            }
+        }
+        assertNothing(tenant("b").callFunction("client_defaults").user, "it applies to sandboxed clients");
+    }
+
+    processLoginTest() {
+        # clients with the default, one of each class; nothing listens at the port
+        list<string> urls = ("ssh://127.0.0.1:1", "ssh://other@127.0.0.1:1");
+        SSH2Client before(urls[0]);
+        *string process_user = before.getUser();
+        if (!process_user.val()) {
+            testSkip("the user running the process has no name");
+        }
+
+        SSH2Base::setDefaultProcessLogin(False);
+        assertEq(process_user, before.getUser(), "a client that exists is unaffected");
+        list<SSH2Base> clients = (new SSH2Client(urls[0]), new SFTPClient("sftp://127.0.0.1:1"));
+        foreach SSH2Base sc in (clients) {
+            assertNothing(sc.getUser(), sc.className() + ": there is no user name");
+            assertThrows("SSH2CLIENT-CONNECT-ERROR", "no user name was given", \sc.connect(), 5s, sc.className());
+        }
+        SSH2Client named(urls[1]);
+        assertEq("other", named.getUser(), "a user name that is given is used");
+
+        SSH2Base::setDefaultProcessLogin(True);
+        assertNothing(clients[0].getUser(), "a client that exists is unaffected");
+        assertEq(process_user, new SSH2Client(urls[0]).getUser(), "a new client has the name again");
+    }
+
     trustedTest() {
         SSH2Base::setDefaultVerifyHostKey(False);
         assertFalse(SSH2Base::getDefaultVerifyHostKey());
@@ -182,6 +229,8 @@ hash<auto> sub client_defaults() {
         assertEq("", SSH2Base::getDefaultKnownHostsFile());
         SSH2Base::setDefaultKnownHostsFile(known_hosts);
         assertEq(known_hosts, SSH2Base::getDefaultKnownHostsFile());
+        SSH2Base::setDefaultProcessLogin(False);
+        assertFalse(SSH2Base::getDefaultProcessLogin());
     }
 
     #! checks that each default stays as it was when a trusted setter weakens it for a tenant
@@ -189,7 +238,7 @@ hash<auto> sub client_defaults() {
         Program a = tenant("a");
         TrustedDefaultsSetter setter();
         string how = barrier ? "within a policy barrier" : "directly";
-        foreach string what in (("verify", "policy", "known_hosts")) {
+        foreach string what in (("verify", "policy", "known_hosts", "process_login")) {
             assertThrows("SANDBOX-REGISTRATION-ERROR", \a.callFunction(), ("call_setter", setter, what, barrier),
                 sprintf("%s %s", what, how));
         }
@@ -197,6 +246,7 @@ hash<auto> sub client_defaults() {
         assertEq(Ssh2HostKeyPolicy::TrustOnFirstUse, SSH2Base::getDefaultHostKeyPolicy(),
             "the policy default is unchanged " + how);
         assertEq(known_hosts, SSH2Base::getDefaultKnownHostsFile(), "the known_hosts default is unchanged " + how);
+        assertTrue(SSH2Base::getDefaultProcessLogin(), "the process login default is unchanged " + how);
     }
 
     trustedForTenantTest() {

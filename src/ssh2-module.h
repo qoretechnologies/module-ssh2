@@ -137,4 +137,13 @@ DLLLOCAL int ssh2_get_default_known_hosts(std::string& path);
 */
 DLLLOCAL int ssh2_set_default_known_hosts(int mode, const char* path, ExceptionSink* xsink);
 
+//! returns true if a new client can log in with the name, key files and SSH agent of the user running the process
+DLLLOCAL bool ssh2_get_default_process_login();
+//! sets whether new clients can log in with the name, key files and SSH agent of the user running the process
+/** sandboxed code cannot change it; returns 0 on success, -1 if an exception was raised
+*/
+DLLLOCAL int ssh2_set_default_process_login(bool enable, ExceptionSink* xsink);
+//! returns true if the calling code can let a client log in as the user running the process: no sandboxed code can
+DLLLOCAL bool ssh2_caller_may_use_process_login();
+
 #endif

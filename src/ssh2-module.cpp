@@ -57,6 +57,8 @@ struct Ssh2HostKeyDefaults {
     int policy = SSH2_HOSTKEY_TOFU;
     int kh_mode = SSH2_KH_DEFAULT_AUTO;
     std::string kh_path;
+    // whether clients can log in with the name, key files and SSH agent of the user running the process
+    bool process_login = true;
 };
 }
 static QoreThreadLock ssh2_defaults_lock;
@@ -88,6 +90,7 @@ void ssh2_init_host_key_defaults() {
     QoreEnvironmentValue verify_env("QORE_SSH2_DEFAULT_VERIFY_HOST_KEY");
     QoreEnvironmentValue policy_env("QORE_SSH2_DEFAULT_HOST_KEY_POLICY");
     QoreEnvironmentValue known_hosts_env("QORE_SSH2_DEFAULT_KNOWN_HOSTS");
+    QoreEnvironmentValue process_login_env("QORE_SSH2_DEFAULT_PROCESS_LOGIN");
 
     AutoLocker al(ssh2_defaults_lock);
 
@@ -104,6 +107,10 @@ void ssh2_init_host_key_defaults() {
             || !strcasecmp(v, "session") || !strcasecmp(v, "2")) {
             ssh2_defaults.policy = SSH2_HOSTKEY_TOFU_SESSION;
         }
+    }
+
+    if (const char* v = process_login_env.c_str()) {
+        ssh2_defaults.process_login = ssh2_parse_env_bool(v, ssh2_defaults.process_login);
     }
 
     // QORE_SSH2_DEFAULT_KNOWN_HOSTS: unset -> AUTO (built-in per-user); set but empty -> DISABLED
@@ -228,6 +235,31 @@ int ssh2_set_default_known_hosts(int mode, const char* path, ExceptionSink* xsin
         ssh2_defaults.kh_path.clear();
     }
     return 0;
+}
+
+bool ssh2_get_default_process_login() {
+    AutoLocker al(ssh2_defaults_lock);
+    return ssh2_defaults.process_login;
+}
+
+int ssh2_set_default_process_login(bool enable, ExceptionSink* xsink) {
+    // it decides how the clients of every Program log in, so sandboxed code can change it in neither direction
+    ExceptionSink refused;
+    if (ssh2_caller_is_sandboxed("change whether SSH2 clients can log in as the user running the process by default",
+            refused)) {
+        xsink->assimilate(refused);
+        return -1;
+    }
+    AutoLocker al(ssh2_defaults_lock);
+    ssh2_defaults.process_login = enable;
+    return 0;
+}
+
+bool ssh2_caller_may_use_process_login() {
+    // the sandbox that governs the caller's policy decides, as for the files and sockets of a client: parse options
+    // without a sandbox do not refuse it, and trusted code can act as the system in a policy barrier
+    QoreSandboxManagerHelper smh(QoreSandboxManagerHelper::Policy);
+    return !smh;
 }
 
 static QoreNamespace ssh2ns("Qore::SSH2"); // namespace

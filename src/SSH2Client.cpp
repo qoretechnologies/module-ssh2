@@ -641,6 +641,10 @@ SSH2Client::~SSH2Client() {
 
 void SSH2Client::setKeysIntern() {
 #ifdef HAVE_PWD_H
+    if (!process_login) {
+        // the login is only what the caller gives: a missing user name is refused when a connection is made
+        return;
+    }
     // prefill the user and 'estimate' the key files for rsa
     struct passwd* usrpwd = getpwuid(getuid());
     //printd(5, "SSH2Client::setKeysIntern() usrpwd: %p (sshuser: '%s')\n", usrpwd, sshuser.c_str());
@@ -684,9 +688,89 @@ void SSH2Client::setKeysIntern() {
         }
         if (sshuser.empty()) {
             sshuser = usrpwd->pw_name;
+            auto_user = true;
         }
     }
 #endif
+}
+
+int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
+    // the caller is checked before the client is locked
+    bool allowed = !enable || ssh2_caller_may_use_process_login();
+
+    AutoLocker al(m);
+    if (sshSessionActiveUnlocked()) {
+        xsink->raiseException(SSH2_CONNECTED,
+            "usage of SSH2Base::setProcessLogin() is not allowed when connected or connecting");
+        return -1;
+    }
+    if (enable == process_login) {
+        if (enable && !allowed) {
+            // trusted code allowed it for this client, which sandboxed code uses: the login is only for the user name
+            // that the client has now (see setUser()), and the sandbox decides about the key files as for its own
+            process_login_fixed_user = true;
+            if (auto_key_files
+                && (!ssh2_fs_access_allowed_quiet(sshkeys_priv.c_str(), QSEC_READ, "reading SSH private key file")
+                    || !ssh2_fs_access_allowed_quiet(sshkeys_pub.c_str(), QSEC_READ, "reading SSH public key file"))) {
+                removeAutoKeyFilesUnlocked();
+            }
+        }
+        return 0;
+    }
+    if (!allowed) {
+        xsink->raiseException("PERMISSION-DENIED", "code that is sandboxed or acts for sandboxed code cannot let an "
+            "SSH2 client log in as the user running the process");
+        return -1;
+    }
+
+    process_login = enable;
+    process_login_fixed_user = false;
+    if (!enable) {
+        // remove what was taken from the user running the process
+        removeAutoKeyFilesUnlocked();
+        if (auto_user) {
+            sshuser.clear();
+            auto_user = false;
+        }
+        return 0;
+    }
+
+    // keys that were given stay; the key files are chosen as for a new client
+    if (sshkeys_priv.empty() && !explicit_key_data) {
+        setKeysIntern();
+    }
+#ifdef HAVE_PWD_H
+    // the SSH agent needs the user name also if there are no key files
+    if (sshuser.empty()) {
+        if (struct passwd* usrpwd = getpwuid(getuid())) {
+            sshuser = usrpwd->pw_name;
+            auto_user = true;
+        }
+    }
+#endif
+    return 0;
+}
+
+void SSH2Client::removeAutoKeyFilesUnlocked() {
+    if (auto_key_files) {
+        sshkeys_priv.clear();
+        sshkeys_pub.clear();
+        auto_key_files = false;
+    }
+}
+
+void SSH2Client::raiseAuthErrorUnlocked(ExceptionSink* xsink) const {
+    if (!xsink) {
+        return;
+    }
+    if (process_login || !sshpass.empty() || !sshkeys_priv.empty() || !sshkeys_priv_data.empty()
+        || client_identity_provider) {
+        xsink->raiseException("SSH2CLIENT-AUTH-ERROR", "No proper authentication method found");
+        return;
+    }
+    xsink->raiseException("SSH2CLIENT-AUTH-ERROR", "No proper authentication method found: neither a password nor a "
+        "key was given (for a connection, a password in the URL or the \"keyfile\" option), and the login of the user "
+        "running the process is not used (see SSH2Base::setDefaultProcessLogin())");
 }
 
 void SSH2Client::setKnownHostsIntern() {
@@ -953,7 +1037,14 @@ int SSH2Client::setUser(const char *user) {
         return -1;
     }
 
+    if (process_login_fixed_user && sshuser != user) {
+        // the login of the process was allowed only for the user name that the client had
+        process_login = false;
+        process_login_fixed_user = false;
+        removeAutoKeyFilesUnlocked();
+    }
     sshuser = user;
+    auto_user = false;
     return 0;
 }
 
@@ -1312,7 +1403,7 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
         if (client_auth_order != SSH2_CLIENT_AUTH_PROVIDER_FIRST) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::PROVIDER));
         }
-        if (use_agent && fallback_agent_allowed && publickey_auth_available) {
+        if (process_login && use_agent && fallback_agent_allowed && publickey_auth_available) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::AGENT));
         }
         if (fallback_default_keys_allowed && default_file_keys_available) {
@@ -1320,7 +1411,7 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
                 sshkeys_pub.size(), sshkeys_priv.c_str(), sshkeys_priv.size(), sshpass.c_str()));
         }
     } else {
-        if (use_agent && publickey_auth_available) {
+        if (process_login && use_agent && publickey_auth_available) {
             plan.push_back(Ssh2AuthAttempt(Ssh2AuthAttempt::AGENT));
         }
         if (key_data_available) {
@@ -2114,7 +2205,9 @@ int SSH2Client::checkConnectPreconditionsUnlocked(ExceptionSink* xsink) {
 
     // sanity check of data
     if (sshuser.empty()) {
-        xsink && xsink->raiseException(SSH2CLIENT_CONNECT_ERROR, "ssh user must not be NOTHING");
+        xsink && xsink->raiseException(SSH2CLIENT_CONNECT_ERROR, process_login ? "ssh user must not be NOTHING"
+            : "ssh user must not be NOTHING: no user name was given, and the name of the user running the process is "
+            "not used (see SSH2Base::setDefaultProcessLogin())");
         return -1;
     }
 
@@ -2230,7 +2323,7 @@ int SSH2Client::sshConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const s
     // could we auth?
     if (!loggedin) {
         disconnectUnlocked(true); // clean up connection
-        xsink && xsink->raiseException("SSH2CLIENT-AUTH-ERROR", "No proper authentication method found");
+        raiseAuthErrorUnlocked(xsink);
         return -1;
     }
 

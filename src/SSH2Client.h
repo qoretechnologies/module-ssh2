@@ -241,6 +241,13 @@ private:
     bool explicit_key_files;
     bool explicit_key_data;
     bool auto_key_files;
+    // whether the client can log in with the name, key files and SSH agent of the user running the process; the
+    // process-wide default when the client was created, or the value given to setProcessLogin()
+    bool process_login = ssh2_get_default_process_login();
+    //! if process_login applies only to the current user name: trusted code allowed it for a client of sandboxed code
+    bool process_login_fixed_user = false;
+    // whether sshuser is the name of the user running the process because no name was given
+    bool auto_user = false;
 
     // the authentication methods advertised by the server in the current connect attempt
     std::string auth_methods;
@@ -284,6 +291,12 @@ protected:
     DLLLOCAL virtual ~SSH2Client();
 
     DLLLOCAL void setKeysIntern();
+
+    //! removes key files that were taken from the user running the process
+    DLLLOCAL void removeAutoKeyFilesUnlocked();
+
+    //! raises the exception for a connection that no authentication method was accepted for
+    DLLLOCAL void raiseAuthErrorUnlocked(ExceptionSink* xsink) const;
 
     // sets the default known_hosts file (the local OS user's ~/.ssh/known_hosts) when filesystem
     // access is permitted; used to enable secure host key verification by default
@@ -864,6 +877,14 @@ public:
     DLLLOCAL bool getUseAgent() const {
         AutoLocker al(m);
         return use_agent;
+    }
+
+    //! sets whether the client can log in as the user running the process; returns -1 if an exception was raised
+    DLLLOCAL int setProcessLogin(bool enable, ExceptionSink* xsink);
+
+    DLLLOCAL bool getProcessLogin() const {
+        AutoLocker al(m);
+        return process_login;
     }
 
     DLLLOCAL int setKeepalive(int interval, ExceptionSink* xsink) {
