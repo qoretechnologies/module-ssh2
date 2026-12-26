@@ -465,8 +465,8 @@ class Ssh2ClientTest inherits QUnit::Test {
             # neither the agent nor a key file of the user running the process is tried, also with the agent enabled
             SSH2Client sc(url);
             sc.setUseAgent(True);
-            assertThrows("SSH2CLIENT-AUTH-ERROR", "neither a password nor a key was given.*\"keyfile\"",
-                \sc.connect());
+            assertThrows("SSH2CLIENT-AUTH-ERROR", "neither a password nor a key was given.*add a password or a key "
+                "file.*\"keyfile\"", \sc.connect());
         }
         {
             # nor with a client identity provider that has no identity and allows both as a fallback
