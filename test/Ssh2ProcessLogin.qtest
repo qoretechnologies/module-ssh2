@@ -1,0 +1,836 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+
+%requires qore >= 3.0
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+%requires ssh2 >= 2.2
+%requires QUnit
+%requires FsUtil
+%requires DataProvider
+%requires Ssh2Connections
+
+# the Programs of sandboxed code must not get the restrictions of this one
+%no-child-restrictions
+
+%exec-class Ssh2ProcessLoginTest
+
+#! trusted code that allows the login of the process for a client or connection of its caller
+class TrustedLoginSetter {
+    private {
+        #! created by trusted code before any sandboxed code runs, so it has no sandbox of its own
+        code set_intern = sub (object obj) { obj.setProcessLogin(True); };
+    }
+
+    set(object obj) {
+        call_function(set_intern, obj);
+    }
+
+    setAsSystem(object obj) {
+        SandboxManager::callWithSystemPolicy(set_intern, obj);
+    }
+}
+
+#! collects the events of a poller
+class TestObserver inherits Observer {
+    public {
+        Queue<string> names();
+    }
+
+    update(string event_id, hash<auto> data_) {
+        names.push(data_.name);
+    }
+}
+
+#! The login of the user running the process for one client or connection, while it is off for the process
+/** With @ref SSH2Base::setDefaultProcessLogin() set to False, a client takes no user name, key file or SSH agent from
+    the user running the process.  Trusted code can allow it for one client with SSH2Base::setProcessLogin() and for
+    the clients of one connection with AbstractSsh2Connection::setProcessLogin(); sandboxed code cannot.
+*/
+class Ssh2ProcessLoginTest inherits QUnit::Test {
+    public {
+        const MyOpts = Opts + {
+            "uri": "uri=s",
+            "privkey": "k,private-key=s",
+        };
+
+        #! the code of the sandboxed Programs
+        const TenantCode = "%modern
+string sub run(code c) {
+    try {
+        auto v = c();
+        return v ? string(v) : \"ok\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+
+string sub allow(object obj) {
+    return run(string sub () { obj.setProcessLogin(True); return \"ok\"; });
+}
+
+string sub allow_static(SSH2Base sc) {
+    return run(string sub () { SSH2Base::allowProcessLogin(sc); return \"ok\"; });
+}
+
+string sub refuse(object obj) {
+    return run(string sub () { obj.setProcessLogin(False); return \"ok\"; });
+}
+
+bool sub is_allowed() {
+    return SSH2Base::isProcessLoginAllowed();
+}
+
+object sub make(string cls, string url, *hash<auto> opts) {
+    switch (cls) {
+        case \"SSH2Client\": return new SSH2Client(url);
+        case \"SFTPClient\": return new SFTPClient(url);
+        case \"Ssh2ClientConnection\": return new Ssh2ClientConnection({\"name\": \"t\", \"url\": url, \"opts\": opts});
+        case \"SftpConnection\": return new SftpConnection({\"name\": \"t\", \"url\": url, \"opts\": opts});
+    }
+    throw \"TEST-ERROR\", cls;
+}
+
+string sub make_with_option(string cls, string url, string option) {
+    return run(string sub () { make(cls, url, {option: True}); return \"ok\"; });
+}
+
+*string sub get_user(string cls, string url) {
+    return make(cls, url).getUser();
+}
+
+# the login that a client of a connection has: that the server accepts, or the error
+string sub login(AbstractConnection conn) {
+    return run(*string sub () {
+        SSH2Base sc = conn.get();
+        on_exit sc.disconnect();
+        return sc.getAuthenticatedWith();
+    });
+}
+
+string sub get_poller(AbstractConnection conn) {
+    return run(string sub () { conn.getDataProvider(\"sftppoller\"); return \"ok\"; });
+}
+
+# changes a member of a connection that this code was lent
+sub set_url(AbstractConnection conn, string url) {
+    conn.url = url;
+}
+
+sub set_option(AbstractConnection conn, string option, auto value) {
+    conn.opts{option} = value;
+}
+
+SSH2Base sub get_client(AbstractConnection conn) {
+    return cast<SSH2Base>(conn.get(False));
+}
+
+sub set_user(SSH2Base sc, string user) {
+    sc.setUser(user);
+}
+
+SSH2Base sub get_client_for(AbstractConnection conn, string user) {
+    SSH2Base sc = get_client(conn);
+    sc.setUser(user);
+    return sc;
+}
+
+AbstractConnection sub copy_connection(AbstractConnection conn) {
+    return conn.copy();
+}
+
+string sub restore(AbstractConnection conn) {
+    return run(string sub () { Serializable::deserialize(conn.serialize()); return \"ok\"; });
+}
+
+# no closure: one that this code creates has its sandbox, also when trusted code called in it acts as the system
+string sub ask(object setter, object obj, bool as_system) {
+    try {
+        if (as_system) {
+            setter.setAsSystem(obj);
+        } else {
+            setter.set(obj);
+        }
+        return \"ok\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+
+string sub copy_and_allow(AbstractConnection conn) {
+    return allow(conn.copy());
+}
+";
+    }
+
+    private {
+        #! code that needs the methods for files
+        const FileCode = "
+# reads a file with a poll operation
+binary sub poll_file(AbstractConnection conn, string path) {
+    SFTPClient sc = conn.get();
+    on_exit sc.disconnect();
+    AbstractPollOperation op = sc.startPollGetFile(path);
+    while (*hash<SocketPollInfo> info = op.continuePoll()) {
+        Socket::poll((info,), 30s);
+    }
+    return op.getOutput();
+}
+
+# reads a file with the data provider
+auto sub provider_file(AbstractConnection conn, string path) {
+    return conn.getDataProvider().getChildProviderEx(\"get-file\").doRequest({\"path\": path});
+}
+";
+
+        #! user@host:port of the test server
+        string server;
+        #! the key file that is used without another one
+        *string keyfile;
+        #! the user running the process
+        *string process_user;
+        #! the known_hosts file of the test
+        string dir;
+        bool process_login;
+        *string known_hosts;
+    }
+
+    constructor() : Test("Ssh2ProcessLogin", "1.0", \ARGV, MyOpts) {
+        string uri = m_options.uri ?? shift ARGV ?? "localhost";
+        uri =~ s/^[a-z0-9]+:\/\///;
+        uri =~ s/\/.*$//;
+        if (uri !~ /@/) {
+            uri = getusername() + "@" + uri;
+        }
+        server = uri;
+        string key = ENV.HOME + "/.ssh/id_rsa";
+        if (is_readable(key) && is_readable(key + ".pub")) {
+            keyfile = key;
+        }
+        process_user = new SSH2Client("ssh://127.0.0.1:1").getUser();
+        dir = make_tmp_dir("ssh2-process-login-");
+        process_login = SSH2Base::getDefaultProcessLogin();
+        known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        # no test writes the key of the test server to the user's file
+        SSH2Base::setDefaultKnownHostsFile(dir + "/known_hosts");
+
+        addTestCase("one client: the user name and the key files", \clientTest());
+        addTestCase("one client: what it is given stays", \givenTest());
+        addTestCase("one client: a connected client", \connectedTest());
+        addTestCase("one client: logins", \clientLoginTest());
+        addTestCase("sandboxed code and its own clients", \sandboxTest());
+        addTestCase("sandboxed code and a client of the host", \lentClientTest());
+        addTestCase("code with parse options and no sandbox", \optionsTest());
+        addTestCase("trusted code that acts for sandboxed code", \trustedTest());
+        addTestCase("one connection: the user name", \connectionTest());
+        addTestCase("one connection: logins", \connectionLoginTest());
+        addTestCase("one connection: a poller", \pollerTest());
+        addTestCase("one connection: lent to sandboxed code", \lentTest());
+        addTestCase("one connection: lent, for its own server only", \lentTargetTest());
+        addTestCase("one connection: lent, with the files that the sandbox allows", \lentFilesTest());
+        addTestCase("one connection: classes of sandboxed code", \subclassTest());
+        addTestCase("one connection: serialized and copied", \serializedTest());
+        set_return_value(main());
+    }
+
+    destructor() {
+        remove_tree(dir);
+    }
+
+    globalSetUp() {
+        SSH2Base::setDefaultProcessLogin(False);
+    }
+
+    globalTearDown() {
+        SSH2Base::setDefaultProcessLogin(process_login);
+        SSH2Base::setDefaultKnownHostsFile(known_hosts);
+    }
+
+    clientTest() {
+        if (!process_user.val()) {
+            testSkip("the user running the process has no name");
+        }
+        assertTrue(SSH2Base::isProcessLoginAllowed());
+        foreach SSH2Base sc in ((new SSH2Client("ssh://127.0.0.1:1"), new SFTPClient("sftp://127.0.0.1:1"))) {
+            string name = sc.className();
+            assertFalse(sc.getProcessLogin(), name);
+            assertNothing(sc.getUser(), name);
+            assertNothing(getKey(sc), name);
+            sc.setProcessLogin(False);
+            assertNothing(sc.getUser(), name + ": no change");
+
+            sc.setProcessLogin(True);
+            assertTrue(sc.getProcessLogin(), name);
+            assertEq(process_user, sc.getUser(), name);
+            assertEq(keyfile, getKey(sc), name);
+            assertFalse(SSH2Base::getDefaultProcessLogin(), name + ": the default is unchanged");
+
+            sc.setProcessLogin(False);
+            assertFalse(sc.getProcessLogin(), name);
+            assertNothing(sc.getUser(), name + ": the name is removed");
+            assertNothing(getKey(sc), name + ": the key file is removed");
+            assertThrows("SSH2CLIENT-CONNECT-ERROR", "no user name was given", \sc.connect(), 5s, name);
+        }
+
+        # off for one client while it is on for the process
+        SSH2Base::setDefaultProcessLogin(True);
+        on_exit SSH2Base::setDefaultProcessLogin(False);
+        SSH2Client sc("ssh://127.0.0.1:1");
+        assertTrue(sc.getProcessLogin());
+        sc.setProcessLogin(False);
+        assertNothing(sc.getUser());
+        assertNothing(getKey(sc));
+    }
+
+    givenTest() {
+        SSH2Client sc("ssh://other@127.0.0.1:1");
+        sc.setProcessLogin(True);
+        assertEq("other", sc.getUser());
+        assertNothing(getKey(sc), "no key file of the process for another user");
+        sc.setProcessLogin(False);
+        assertEq("other", sc.getUser());
+
+        # a user name that is set after the one of the process was taken
+        SSH2Client named("ssh://127.0.0.1:1");
+        named.setProcessLogin(True);
+        named.setUser("other");
+        named.setProcessLogin(False);
+        assertEq("other", named.getUser());
+
+        # keys that are given
+        string key = dir + "/id_test";
+        foreach string f in ((key, key + ".pub")) {
+            File file();
+            file.open2(f, O_CREAT | O_WRONLY | O_TRUNC);
+            file.write("test\n");
+        }
+        SSH2Client keyed("ssh://127.0.0.1:1");
+        keyed.setKeys(key);
+        keyed.setProcessLogin(True);
+        assertEq(key, getKey(keyed));
+        assertEq(process_user, keyed.getUser());
+        keyed.setProcessLogin(False);
+        assertEq(key, getKey(keyed));
+        assertNothing(keyed.getUser());
+        # a key that is given as data
+        SSH2Client with_data("ssh://127.0.0.1:1");
+        with_data.setKeysFromData(binary("test"));
+        with_data.setProcessLogin(True);
+        assertNothing(getKey(with_data), "no key file beside the key data");
+        assertEq(process_user, with_data.getUser());
+    }
+
+    connectedTest() {
+        checkKey();
+        SSH2Client sc("ssh://" + server);
+        sc.setKeys(keyfile);
+        sc.connect();
+        assertThrows("SSH2-CONNECTED", \sc.setProcessLogin(), True);
+        assertThrows("SSH2-CONNECTED", \sc.setProcessLogin(), False);
+        sc.disconnect();
+        sc.setProcessLogin(True);
+        assertTrue(sc.getProcessLogin());
+    }
+
+    clientLoginTest() {
+        checkKey();
+        code stop = startAgent();
+        on_exit stop();
+        # with the SSH agent and with the key file; the user name is the one of the process
+        foreach hash<auto> i in ({"agent": True, "publickey": False}.pairIterator()) {
+            foreach string cls in ("SSH2Client", "SFTPClient") {
+                string label = cls + " " + i.key;
+                SSH2Base sc = cls == "SSH2Client"
+                    ? new SSH2Client("ssh://" + server)
+                    : new SFTPClient("sftp://" + server);
+                sc.setUseAgent(i.value);
+                assertThrows("SSH2CLIENT-AUTH-ERROR", "neither a password nor a key was given", \sc.connect(), 30s,
+                    label);
+                sc.setProcessLogin(True);
+                sc.connect(30s);
+                assertEq(i.key, sc.getAuthenticatedWith(), label);
+                sc.disconnect();
+                sc.setProcessLogin(False);
+                assertThrows("SSH2CLIENT-AUTH-ERROR", \sc.connect(), 30s, label);
+            }
+        }
+    }
+
+    sandboxTest() {
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            Program p = i.value;
+            assertFalse(p.callFunction("is_allowed"), i.key);
+            foreach string cls in (("SSH2Client", "SFTPClient", "Ssh2ClientConnection", "SftpConnection")) {
+                string label = i.key + " " + cls;
+                if (cls =~ /Connection/ && i.key != "sandbox") {
+                    # code that cannot access files cannot create such a connection
+                    assertEq("PERMISSION-DENIED", p.callFunction("make_with_option", cls, "ssh://127.0.0.1:1",
+                        "process_login"), label);
+                    assertEq("PERMISSION-DENIED", p.callFunction("allow",
+                        new SftpConnection({"name": "test", "url": "sftp://127.0.0.1:1"})), label);
+                    continue;
+                }
+                string url = (cls =~ /^S(FTP|ftp)/ ? "sftp" : "ssh") + "://127.0.0.1:1";
+                object obj = p.callFunction("make", cls, url);
+                assertEq("PERMISSION-DENIED", p.callFunction("allow", obj), label);
+                assertEq("ok", p.callFunction("refuse", obj), label + ": off");
+                if (obj instanceof SSH2Base) {
+                    assertFalse(cast<SSH2Base>(obj).getProcessLogin(), label);
+                    # no part of the URL is an option
+                    foreach string add in (("?process_login=1", "/?process_login=true", "#process_login")) {
+                        assertNothing(p.callFunction("get_user", cls, url + add), label + add);
+                    }
+                    continue;
+                }
+                foreach string option in (("process_login", "setProcessLogin", "default_process_login")) {
+                    assertEq("CONNECTION-OPTION-ERROR", p.callFunction("make_with_option", cls, url, option),
+                        label + " " + option);
+                }
+            }
+            # nor for an object of the host
+            SSH2Client sc("ssh://127.0.0.1:1");
+            assertEq("PERMISSION-DENIED", p.callFunction("allow", sc), i.key);
+            assertEq("PERMISSION-DENIED", p.callFunction("allow_static", sc), i.key);
+            assertFalse(sc.getProcessLogin(), i.key);
+            sc.setProcessLogin(True);
+            assertEq("ok", p.callFunction("allow", sc), i.key + ": it is allowed already");
+        }
+    }
+
+    #! sandboxed code uses a client of the host: the login that the host allowed for it is only for its user name
+    lentClientTest() {
+        on_exit SSH2Base::setDefaultProcessLogin(False);
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            Program p = i.value;
+            foreach bool def in ((False, True)) {
+                SSH2Base::setDefaultProcessLogin(def);
+                foreach string cls in (("SSH2Client", "SFTPClient")) {
+                    string url = (cls == "SFTPClient" ? "sftp" : "ssh") + "://127.0.0.1:1";
+                    string label = sprintf("%s %s default %y", i.key, cls, def);
+                    code make = SSH2Base sub () {
+                        SSH2Base sc = cls == "SFTPClient" ? new SFTPClient(url) : new SSH2Client(url);
+                        sc.setProcessLogin(True);
+                        return sc;
+                    };
+
+                    SSH2Base sc = make();
+                    checkOn(sc, label);
+                    p.callFunction("set_user", sc, process_user);
+                    checkOn(sc, label + ": the same name");
+                    p.callFunction("set_user", sc, "other");
+                    assertFalse(sc.getProcessLogin(), label + ": another name");
+                    assertNothing(getKey(sc), label + ": another name");
+                    assertEq("other", sc.getUser(), label);
+                    # it is not turned on again with the name
+                    p.callFunction("set_user", sc, process_user);
+                    assertFalse(sc.getProcessLogin(), label + ": the first name again");
+                    assertEq("PERMISSION-DENIED", p.callFunction("allow", sc), label);
+
+                    # the host can set another name
+                    sc = make();
+                    sc.setUser("other");
+                    assertTrue(sc.getProcessLogin(), label + ": another name, set by the host");
+                    assertEq(keyfile, getKey(sc), label);
+                    # which is then the name that it is allowed for
+                    p.callFunction("set_user", sc, "other");
+                    assertTrue(sc.getProcessLogin(), label);
+                    p.callFunction("set_user", sc, process_user);
+                    assertFalse(sc.getProcessLogin(), label);
+
+                    # a client that has it from the default of the process keeps it
+                    sc = cls == "SFTPClient" ? new SFTPClient(url) : new SSH2Client(url);
+                    p.callFunction("set_user", sc, "other");
+                    assertEq(def, sc.getProcessLogin(), label + ": not set for the client");
+                }
+            }
+        }
+    }
+
+    #! only a sandbox restricts it
+    optionsTest() {
+        foreach int po in ((PO_NO_EXTERNAL_INFO, PO_NO_FILESYSTEM, PO_NO_EXTERNAL_INFO | PO_NO_FILESYSTEM)) {
+            Program p(PO_NEW_STYLE | PO_NO_CHILD_PO_RESTRICTIONS);
+            p.loadModule("Ssh2Connections");
+            p.setParseOptions(po);
+            p.disableParseOptions(PO_NO_CHILD_PO_RESTRICTIONS);
+            p.parse(TenantCode, "options");
+            string label = sprintf("%y", po);
+            assertTrue(p.callFunction("is_allowed"), label);
+            SSH2Client sc("ssh://127.0.0.1:1");
+            assertEq("ok", p.callFunction("allow", sc), label);
+            assertTrue(sc.getProcessLogin(), label);
+            assertEq(process_user, sc.getUser(), label);
+            SftpConnection conn({"name": "test", "url": "sftp://127.0.0.1:1"});
+            assertEq("ok", p.callFunction("allow", conn), label);
+            assertTrue(conn.get(False).getProcessLogin(), label);
+        }
+    }
+
+    trustedTest() {
+        TrustedLoginSetter setter();
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            foreach object obj in ((new SSH2Client("ssh://127.0.0.1:1"),
+                    new SftpConnection({"name": "test", "url": "sftp://127.0.0.1:1"}))) {
+                string label = i.key + " " + obj.className();
+                assertEq("PERMISSION-DENIED", i.value.callFunction("ask", setter, obj, False), label);
+                assertFalse(isOn(obj), label);
+                # trusted code that decides as the system
+                assertEq("ok", i.value.callFunction("ask", setter, obj, True), label);
+                assertTrue(isOn(obj), label);
+            }
+        }
+    }
+
+    connectionTest() {
+        hash<string, AbstractSsh2Connection> conns = {
+            "ssh": new Ssh2ClientConnection({"name": "test", "url": "ssh://127.0.0.1:1"}),
+            "sftp": new SftpConnection({"name": "test", "url": "sftp://127.0.0.1:1"}),
+        };
+        foreach hash<auto> i in (conns.pairIterator()) {
+            AbstractSsh2Connection conn = i.value;
+            assertFalse(conn.get(False).getProcessLogin(), i.key);
+            conn.setProcessLogin(True);
+            SSH2Base sc = conn.get(False);
+            assertTrue(sc.getProcessLogin(), i.key);
+            assertEq(process_user, sc.getUser(), i.key);
+            conn.setProcessLogin(False);
+            assertNothing(conn.get(False).getUser(), i.key);
+            assertTrue(sc.getProcessLogin(), i.key + ": a client that exists is unaffected");
+
+            # off for the connection while it is on for the process
+            SSH2Base::setDefaultProcessLogin(True);
+            on_exit SSH2Base::setDefaultProcessLogin(False);
+            assertFalse(conn.get(False).getProcessLogin(), i.key);
+        }
+    }
+
+    connectionLoginTest() {
+        checkKey();
+        code stop = startAgent();
+        on_exit stop();
+        foreach hash<auto> i in ({"agent": True, "publickey": False}.pairIterator()) {
+            foreach AbstractSsh2Connection conn in (getConnections({"use_agent": i.value})) {
+                string label = conn.className() + " " + i.key;
+                assertThrows("SSH2CLIENT-AUTH-ERROR", "neither a password nor a key was given", \conn.get(), NOTHING,
+                    label);
+                conn.setProcessLogin(True);
+                SSH2Base sc = conn.get();
+                on_exit sc.disconnect();
+                assertEq(i.key, sc.getAuthenticatedWith(), label);
+            }
+        }
+    }
+
+    pollerTest() {
+        checkKey();
+        code stop = startAgent();
+        on_exit stop();
+        string poll_dir = dir + "/poll";
+        mkdir(poll_dir);
+        File file();
+        file.open2(poll_dir + "/file.txt", O_CREAT | O_WRONLY | O_TRUNC);
+        file.write("test\n");
+        file.close();
+
+        foreach bool use_agent in ((True, False)) {
+            string label = use_agent ? "agent" : "key file";
+            SftpConnection conn({
+                "name": "test",
+                "url": "sftp://" + server + poll_dir,
+                "opts": {"use_agent": use_agent},
+            });
+            assertThrows("SSH2CLIENT-AUTH-ERROR", \conn.getDataProvider(), "sftppoller", label);
+            conn.setProcessLogin(True);
+            # the checks of the options are the same
+            assertThrows("DATA-PROVIDER-ERROR", \conn.getDataProvider(),
+                ("sftppoller", {"url": "sftp://other@127.0.0.1:1/"}), label);
+            AbstractDataProvider dp = conn.getDataProvider("sftppoller",
+                {"mask": "*.txt", "remote_file_disposition": "NONE"});
+            TestObserver observer();
+            cast<Observable>(dp).registerObserver(observer);
+            cast<DelayedObservable>(dp).observersReady();
+            on_exit cast<object>(dp).stopEvents();
+            assertEq("file.txt", observer.names.get(30s), label);
+        }
+    }
+
+    #! sandboxed code uses a connection of the host with the login that the host allowed for it
+    lentTest() {
+        checkKey();
+        code stop = startAgent();
+        on_exit stop();
+        string path = dir + "/lent.txt";
+        File file();
+        file.open2(path, O_CREAT | O_WRONLY | O_TRUNC);
+        file.write("test\n");
+        file.close();
+        Program file_pgm = getTenant(0, True, FileCode);
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            Program p = i.value;
+            foreach hash<auto> a in ({"agent": True, "publickey": False}.pairIterator()) {
+                foreach AbstractSsh2Connection conn in (getConnections({"use_agent": a.value})) {
+                    string label = sprintf("%s %s %s", i.key, conn.className(), a.key);
+                    assertEq("SSH2CLIENT-AUTH-ERROR", p.callFunction("login", conn), label);
+                    assertEq("PERMISSION-DENIED", p.callFunction("allow", conn), label);
+                    conn.setProcessLogin(True);
+                    assertEq(a.key, p.callFunction("login", conn), label);
+                    assertEq(a.key, p.callFunction("login", p.callFunction("copy_connection", conn)),
+                        label + ": a copy has the same target");
+                    if (conn instanceof SftpConnection) {
+                        assertEq(binary("test\n"), file_pgm.callFunction("poll_file", conn, path), label);
+                        assertEq(binary("test\n"), file_pgm.callFunction("provider_file", conn, path).data, label);
+                        # the restricted code cannot load the module of the poller
+                        assertEq(i.key == "sandbox" ? "ok" : "INVALID-FUNCTION-ACCESS",
+                            p.callFunction("get_poller", conn), label);
+                    }
+                    conn.setProcessLogin(False);
+                    assertEq("SSH2CLIENT-AUTH-ERROR", p.callFunction("login", conn), label + ": off");
+                }
+            }
+        }
+    }
+
+    #! the login is only for the server and the options that the host's connection had
+    lentTargetTest() {
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            Program p = i.value;
+            foreach string scheme in (("ssh", "sftp")) {
+                string url = scheme + "://127.0.0.1:1";
+                code get_conn = AbstractSsh2Connection sub () {
+                    hash<auto> config = {"name": "test", "url": url, "opts": {"use_agent": True}};
+                    AbstractSsh2Connection conn = scheme == "ssh"
+                        ? new Ssh2ClientConnection(config)
+                        : new SftpConnection(config);
+                    conn.setProcessLogin(True);
+                    return conn;
+                };
+                string label = i.key + " " + scheme;
+                AbstractSsh2Connection conn = get_conn();
+                checkOn(p.callFunction("get_client", conn), label);
+
+                # another server, port or user
+                foreach string other in ((scheme + "://127.0.0.2:1", scheme + "://127.0.0.1:2",
+                        scheme + "://other@127.0.0.1:1")) {
+                    p.callFunction("set_url", conn, other);
+                    # also for the host's own calls, as the borrower chose the server
+                    checkOff(conn.get(False), label + " " + other);
+                    if (i.key == "sandbox") {
+                        checkOff(p.callFunction("get_client", conn), label + " " + other);
+                    } else {
+                        assertThrows("PERMISSION-DENIED", \p.callFunction(), ("get_client", conn), label);
+                    }
+                    {
+                        # also if the login is on for the process
+                        SSH2Base::setDefaultProcessLogin(True);
+                        on_exit SSH2Base::setDefaultProcessLogin(False);
+                        checkOff(conn.get(False), label + ": on for the process " + other);
+                    }
+                    AbstractSsh2Connection copied = conn.copy();
+                    checkOff(copied.get(False), label + ": copy " + other);
+                    p.callFunction("set_url", conn, url);
+                    checkOn(conn.get(False), label + ": the same again");
+                }
+
+                # another option
+                p.callFunction("set_option", conn, "verify_host_key", False);
+                checkOff(conn.get(False), label + ": option");
+                # the host allows it for the new target
+                conn.setProcessLogin(True);
+                checkOn(conn.get(False), label + ": allowed again");
+
+                # another user name for a client of the connection
+                conn = get_conn();
+                SSH2Base sc = p.callFunction("get_client_for", conn, "other");
+                assertEq("other", sc.getUser(), label);
+                assertFalse(sc.getProcessLogin(), label + ": another user");
+                assertNothing(getKey(sc), label + ": another user");
+                sc = p.callFunction("get_client_for", conn, process_user);
+                assertTrue(sc.getProcessLogin(), label + ": the same user");
+
+                # a serialized connection
+                AbstractSsh2Connection restored = Serializable::deserialize(conn.serialize());
+                checkOff(restored.get(False), label + ": restored");
+                assertEq("DESERIALIZATION-ERROR", p.callFunction("restore", conn), label);
+            }
+        }
+    }
+
+    #! a sandbox that denies the files of the process also denies them for a connection of the host
+    lentFilesTest() {
+        checkKey();
+        code stop = startAgent();
+        on_exit stop();
+        foreach hash<auto> i in ({
+            "none": (),
+            "only the private key": (keyfile,),
+            "both": (keyfile, keyfile + ".pub"),
+        }.pairIterator()) {
+            Program p = getTenant(0, False, NOTHING, i.value);
+            bool allowed = i.key == "both";
+            foreach bool use_agent in ((True, False)) {
+                foreach AbstractSsh2Connection conn in (getConnections({
+                    "use_agent": use_agent,
+                    # the policy denies the file of the known host keys as well
+                    "known_hosts": "",
+                    "host_key_policy": "tofu-session",
+                })) {
+                    string label = sprintf("%s: %s %y", i.key, conn.className(), use_agent);
+                    conn.setProcessLogin(True);
+                    SSH2Base sc = p.callFunction("get_client", conn);
+                    assertTrue(sc.getProcessLogin(), label);
+                    assertEq(allowed ? keyfile : NOTHING, getKey(sc), label);
+                    # the socket of the agent is not allowed
+                    assertEq(allowed ? "publickey" : "SSH2CLIENT-AUTH-ERROR", p.callFunction("login", conn), label);
+                }
+            }
+        }
+    }
+
+    #! classes of sandboxed code
+    subclassTest() {
+        Program p = getTenant(0, True, "
+class OwnConnection inherits SftpConnection {
+    constructor(string url) : SftpConnection({\"name\": \"own\", \"url\": url}) {
+    }
+
+    allowOwn() {
+        setProcessLogin(True);
+    }
+}
+
+string sub allow_own(string url) {
+    return run(string sub () { OwnConnection conn(url); conn.allowOwn(); return \"ok\"; });
+}
+");
+        assertEq("PERMISSION-DENIED", p.callFunction("allow_own", "sftp://127.0.0.1:1"));
+
+        # what allows it is not accessible
+        foreach string expr in (("conn.createClient(False, {\"url\": \"ssh://127.0.0.2:1\"})",
+                "conn.getClientTarget()", "conn.process_login_target",
+                "AbstractSsh2Connection::allowProcessLogin(new SSH2Client(\"ssh://127.0.0.1:1\"))",
+                "AbstractSsh2Connection::allow_process_login(new SSH2Client(\"ssh://127.0.0.1:1\"))",
+                "AbstractSsh2Connection::initAllowProcessLogin()")) {
+            assertThrows("PARSE-EXCEPTION", \getTenant(), (0, True, "
+class OwnConnection inherits SftpConnection {
+    constructor() : SftpConnection({\"name\": \"own\", \"url\": \"sftp://127.0.0.1:1\"}) {
+    }
+
+    static auto test(SftpConnection conn) {
+        return " + expr + ";
+    }
+}
+"), expr);
+        }
+    }
+
+    serializedTest() {
+        SftpConnection conn({"name": "test", "url": "sftp://127.0.0.1:1"});
+        conn.setProcessLogin(True);
+        SftpConnection restored = Serializable::deserialize(conn.serialize());
+        assertFalse(restored.get(False).getProcessLogin(), "it is not serialized");
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            assertEq("PERMISSION-DENIED", i.value.callFunction("copy_and_allow",
+                new SftpConnection({"name": "test", "url": "sftp://127.0.0.1:1"})), i.key);
+        }
+    }
+
+    #! skips the test case if the user running the process has no key file
+    private checkKey() {
+        if (!keyfile) {
+            testSkip("the user running the process has no key file ~/.ssh/id_rsa");
+        }
+    }
+
+    #! returns the private key file of a client
+    private static *string getKey(object sc) {
+        return sc.info().keyfile_priv ?* NOTHING;
+    }
+
+    #! returns if the login of the process is allowed for a client or for the clients of a connection
+    private static bool isOn(object obj) {
+        return obj instanceof SSH2Base
+            ? cast<SSH2Base>(obj).getProcessLogin()
+            : cast<AbstractSsh2Connection>(obj).get(False).getProcessLogin();
+    }
+
+    #! returns a connection of each class to the test server
+    private list<AbstractSsh2Connection> getConnections(hash<auto> opts) {
+        return (
+            new Ssh2ClientConnection({"name": "test", "url": "ssh://" + server, "opts": opts}),
+            new SftpConnection({"name": "test", "url": "sftp://" + server, "opts": opts}),
+        );
+    }
+
+    #! returns Programs with a sandbox, one of them with the restrictions of hosted code
+    private hash<string, Program> getTenants() {
+        hash<string, int> options = {
+            "sandbox": 0,
+            "restricted sandbox": PO_LOCKDOWN & ~(PO_NO_MODULES | PO_NO_THREAD_CLASSES | PO_NO_NETWORK
+                | PO_NO_DATABASE),
+        };
+        return map {$1.key: getTenant($1.value)}, options.pairIterator();
+    }
+
+    #! returns a Program with a sandbox
+    /** @param po the restrictions of the Program
+        @param files if the sandbox allows the files of the process
+        @param add code to add
+        @param paths files that can be read if the sandbox does not allow the files of the process
+    */
+    private Program getTenant(int po, bool files = True, *string add, *list<string> paths) {
+        Program p(PO_NEW_STYLE | PO_NO_CHILD_PO_RESTRICTIONS | po);
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        # reading the key file and connecting to the agent are not what refuses the login
+        sm.setFilesystemDefaultPolicy(files);
+        map sm.addFilesystemAllowedPath($1, QSEC_READ), paths;
+        if (po) {
+            sm.setIsolationDomain("ssh2-test");
+        }
+        p.setSandboxManager(sm);
+        p.loadModule("Ssh2Connections");
+        p.disableParseOptions(PO_NO_CHILD_PO_RESTRICTIONS);
+        p.parse(TenantCode + add, "tenant");
+        return p;
+    }
+
+    #! checks a client that has the login of the process
+    private checkOn(SSH2Base sc, string label) {
+        assertTrue(sc.getProcessLogin(), label);
+        assertEq(process_user, sc.getUser(), label);
+        assertEq(keyfile, getKey(sc), label);
+    }
+
+    #! checks a client that has nothing of the login of the process
+    private checkOff(SSH2Base sc, string label) {
+        assertFalse(sc.getProcessLogin(), label);
+        assertNothing(getKey(sc), label);
+        assertFalse(process_user === sc.getUser(), label);
+    }
+
+    #! starts an SSH agent with the key file and sets SSH_AUTH_SOCK; returns a closure that ends it
+    private code startAgent() {
+        if (system("command -v ssh-agent >/dev/null 2>&1 && command -v ssh-add >/dev/null 2>&1")) {
+            testSkip("ssh-agent and ssh-add are not available");
+        }
+        *string old = getenv("SSH_AUTH_SOCK");
+        string sock = sprintf("%s/%s.sock", dir, get_random_bytes(4).toHex());
+        *string pid = (backquote("ssh-agent -s -a " + sock) =~ x/SSH_AGENT_PID=([0-9]+)/)[0];
+        assertTrue(exists pid, "the SSH agent started");
+        setenv("SSH_AUTH_SOCK", sock);
+        code stop = sub () {
+            system("kill " + pid);
+            if (exists old) {
+                setenv("SSH_AUTH_SOCK", old);
+            } else {
+                unsetenv("SSH_AUTH_SOCK");
+            }
+        };
+        on_error stop();
+        assertEq(0, system("ssh-add -q " + keyfile + " 2>/dev/null"), "the agent has the key");
+        return stop;
+    }
+}

@@ -6,7 +6,7 @@
 %prepend-module-path "${SCRIPT_DIR}/../qlib"
 
 %requires qore >= 2.3
-%requires ssh2 >= 2.0
+%requires ssh2 >= 2.2
 %requires sshutil
 
 %requires Util
@@ -50,6 +50,18 @@ class TestMemoryIdentityProvider inherits SshUtil::AbstractSshClientIdentityProv
 
     int getMaterialCalls() {
         return material_calls;
+    }
+}
+
+#! a client identity provider that has no identity, so that only the fallback policy can give one
+class NoIdentityProvider inherits SshUtil::AbstractSshClientIdentityProvider {
+    list<hash<SshUtil::SshClientIdentityCandidate>> getClientIdentityCandidates(hash<auto> ctxt) {
+        return ();
+    }
+
+    hash<SshUtil::SshPrivateKeyMaterial> getPrivateKeyMaterial(hash<auto> ctxt,
+            hash<SshUtil::SshClientIdentityCandidate> candidate) {
+        throw "NO-IDENTITY", "there is no candidate";
     }
 }
 
@@ -268,6 +280,7 @@ class Ssh2ClientTest inherits QUnit::Test {
             \channelDestroyedAfterDisconnectTest());
         addTestCase("Channel outliving its client test", \channelOutlivesClientTest());
         addTestCase("SSH agent named by SSH_AUTH_SOCK test", \agentAuthSocketTest());
+        addTestCase("no agent or key file of the process user without the process login", \noProcessLoginTest());
         # Note: Parameter validation and edge case tests are in test/NegativeTests.qtest
 
         set_return_value(main());
@@ -431,6 +444,42 @@ class Ssh2ClientTest inherits QUnit::Test {
         sc.connect();
         on_exit sc.disconnect();
         assertEq("publickey", sc.getAuthenticatedWith(), "without SSH_AUTH_SOCK no agent is used");
+    }
+
+    #! with SSH2Base::setDefaultProcessLogin(False), a client logs in only with what it is given
+    noProcessLoginTest() {
+        *string key = getPrivateKeyPath();
+        if (!key) {
+            testSkip("no private key file available for the SSH agent test");
+        }
+        hash<auto> agent = startAgent(key);
+        on_exit stopAgent(agent);
+        code restore = setenvScoped("SSH_AUTH_SOCK", agent.sock);
+        on_exit restore();
+        bool process_login = SSH2Base::getDefaultProcessLogin();
+        on_exit SSH2Base::setDefaultProcessLogin(process_login);
+        SSH2Base::setDefaultProcessLogin(False);
+
+        string url = "ssh://" + (uri =~ /@/ ? uri : getusername() + "@" + uri);
+        {
+            # neither the agent nor a key file of the user running the process is tried, also with the agent enabled
+            SSH2Client sc(url);
+            sc.setUseAgent(True);
+            assertThrows("SSH2CLIENT-AUTH-ERROR", "neither a password nor a key was given.*\"keyfile\"",
+                \sc.connect());
+        }
+        {
+            # nor with a client identity provider that has no identity and allows both as a fallback
+            SSH2Client sc(url);
+            sc.setClientIdentityProvider(new NoIdentityProvider());
+            sc.setClientIdentityFallbackPolicy(Ssh2ClientIdentityFallbackPolicy::AgentAndDefaultKeys);
+            assertThrows("SSH2CLIENT-AUTH-ERROR", \sc.connect());
+        }
+        SSH2Client sc(url);
+        setPrivateKey(sc);
+        sc.connect();
+        on_exit sc.disconnect();
+        assertEq("publickey", sc.getAuthenticatedWith(), "the key that the client is given is used");
     }
 
     #! a disconnect closes the client's channels; one destroyed afterwards must not be used again by the client

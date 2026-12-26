@@ -5,7 +5,7 @@
 
 %prepend-module-path "${SCRIPT_DIR}/../build"
 
-%requires ssh2 >= 2.0
+%requires ssh2 >= 2.2
 
 %requires Util
 %requires QUnit
@@ -177,6 +177,7 @@ class SftpPollGetFileTest inherits QUnit::Test {
         addTestCase("permission denied", \permissionDeniedTest());
         addTestCase("abort mid-flight", \abortTest());
         addTestCase("authentication failure", \authFailureTest());
+        addTestCase("no key file of the process user without the process login", \noProcessLoginTest());
         addTestCase("client reuse and exclusivity", \reuseTest());
         addTestCase("a host name resolved asynchronously is waited for with the resolver's descriptors",
             \asyncResolutionTest());
@@ -525,6 +526,24 @@ class SftpPollGetFileTest inherits QUnit::Test {
         op2.abort();
         assertTrue(op2.goalReached());
         assertEq(binary(LargeContents), op2.getOutput());
+    }
+
+    #! with SSH2Base::setDefaultProcessLogin(False), a non-blocking connection logs in only with what it is given
+    noProcessLoginTest() {
+        if (!privkey) {
+            testSkip("no private key file available");
+        }
+        bool process_login = SSH2Base::getDefaultProcessLogin();
+        on_exit SSH2Base::setDefaultProcessLogin(process_login);
+        SSH2Base::setDefaultProcessLogin(False);
+
+        string fn = makeFile(SmallContents);
+        on_exit unlink(fn);
+        SFTPClient sc(uri =~ /@/ ? uri : getusername() + "@" + uri);
+        assertThrows("SSH2CLIENT-AUTH-ERROR", "neither a password nor a key was given", \runPoller(),
+            sc.startPollGetFile(fn));
+        sc.setKeys(privkey);
+        assertEq(binary(SmallContents), runPoller(sc.startPollGetFile(fn)), "the key that the client is given is used");
     }
 
     #! Authentication failures are reported from the poll operation

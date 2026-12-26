@@ -79,10 +79,21 @@
     - @ref Qore::SSH2::SSH2Base::setDefaultVerifyHostKey() "SSH2Base::setDefaultVerifyHostKey()"
       and @ref Qore::SSH2::SSH2Base::setDefaultHostKeyPolicy() "SSH2Base::setDefaultHostKeyPolicy()"
       change the global verification and policy defaults
+    - @ref Qore::SSH2::SSH2Base::setDefaultProcessLogin() "SSH2Base::setDefaultProcessLogin(False)"
+      makes clients log in only with the user name, password and keys that they are given. By default, a
+      client created without them uses the name, the key files and the SSH agent of the OS user running the
+      process, which would give a logical user's connection the login of the application.  For a connection of
+      the application itself, trusted code can allow it again with
+      @ref Ssh2Connections::AbstractSsh2Connection::setProcessLogin()
+      "AbstractSsh2Connection::setProcessLogin(True)", or for a client with
+      @ref Qore::SSH2::SSH2Base::setProcessLogin() "SSH2Base::setProcessLogin(True)".  Sandboxed code cannot allow it,
+      except code without restricting parse options in a sandbox that trusts it with uncontrolled APIs (see
+      @ref Qore::SandboxManager::setUncontrolledApiPolicy()): such code can reach the private data of modules
     - the same defaults can be set at deployment time with the \c QORE_SSH2_DEFAULT_KNOWN_HOSTS
       (unset = built-in per-user default; empty = disabled; a path = that path),
-      \c QORE_SSH2_DEFAULT_VERIFY_HOST_KEY, and \c QORE_SSH2_DEFAULT_HOST_KEY_POLICY
-      (\c reject, \c tofu, or \c tofu-session) environment variables
+      \c QORE_SSH2_DEFAULT_VERIFY_HOST_KEY, \c QORE_SSH2_DEFAULT_HOST_KEY_POLICY
+      (\c reject, \c tofu, or \c tofu-session), and \c QORE_SSH2_DEFAULT_PROCESS_LOGIN environment
+      variables
 
     Precedence (highest to lowest): a per-object setter (e.g. @ref Qore::SSH2::SSH2Base::setKnownHostsFile()
     "setKnownHostsFile()") > a process-global \c setDefault*() call > the \c QORE_SSH2_DEFAULT_*

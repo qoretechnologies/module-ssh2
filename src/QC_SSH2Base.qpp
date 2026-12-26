@@ -913,6 +913,63 @@ static *string SSH2Base::getDefaultKnownHostsFile() [flags=CONSTANT] {
     return (QoreStringNode*)nullptr;
 }
 
+//! Sets whether subsequently-created objects can log in as the user running the process by default
+/** @par Example:
+    @code{.py}
+# in a server that makes connections for others, the login must come from the connection
+SSH2Base::setDefaultProcessLogin(False);
+    @endcode
+
+    With @ref Qore::True "True" (the default), newly-constructed @ref SSH2Client and @ref SFTPClient objects take what
+    is missing in their login from the operating system user running the process, as far as the calling code can access
+    it: the user's name if no user name is given, the user's key files <tt>~/.ssh/id_rsa</tt> and
+    <tt>~/.ssh/id_rsa.pub</tt> if no user name or the user's own name is given, and the user's SSH agent (see
+    @ref setUseAgent()).
+
+    With @ref Qore::False "False", they log in only with the user name, password, keys and
+    @ref setClientIdentityProvider() "client identity provider" that they are given: no key file is chosen
+    automatically, the SSH agent is not used, also if @ref setUseAgent() enables it or
+    @ref setClientIdentityFallbackPolicy() allows it, and connecting without a user name raises an exception.  This is
+    intended for embedding applications where the operating system user running the process is unrelated to the logical
+    user making the connection.
+
+    Can also be set with the \c QORE_SSH2_DEFAULT_PROCESS_LOGIN environment variable, read when the module is
+    initialized (\c 0, \c false, \c no or \c off for @ref Qore::False "False"); a call to this method overrides it.
+
+    @param enable @ref Qore::True "True" to allow it, @ref Qore::False "False" to use only the login given
+
+    @throw SANDBOX-REGISTRATION-ERROR the caller is code that is sandboxed or acts for sandboxed code: the default
+    applies to the clients of every Program in the process, so sandboxed code cannot change it
+
+    @note this affects only objects created after this call; existing objects are unaffected.  Trusted code can allow
+    it for one object with @ref setProcessLogin()
+
+    @see
+    - @ref getDefaultProcessLogin()
+    - @ref setProcessLogin()
+    - @ref setDefaultKnownHostsFile()
+
+    @since ssh2 2.2
+*/
+static nothing SSH2Base::setDefaultProcessLogin(bool enable) [flags=NAMED_ARGS] {
+    ssh2_set_default_process_login(enable, xsink);
+}
+
+//! Returns whether subsequently-created objects can log in as the user running the process by default
+/** @par Example:
+    @code{.py} bool enabled = SSH2Base::getDefaultProcessLogin(); @endcode
+
+    @return @ref Qore::True "True" if new objects take a missing login from the operating system user running the
+    process, @ref Qore::False "False" if they use only the login that they are given
+
+    @see @ref setDefaultProcessLogin()
+
+    @since ssh2 2.2
+*/
+static bool SSH2Base::getDefaultProcessLogin() [flags=CONSTANT] {
+    return ssh2_get_default_process_login();
+}
+
 //! Returns information about the connected server's host key
 /** @par Example:
     @code{.py} hash<Ssh2HostKeyInfo> h = ssh2client.getHostKey(); @endcode
@@ -1030,7 +1087,8 @@ nothing SSH2Base::setKeysFromData(binary private_key_data, *binary public_key_da
     The agent is the one whose socket the \c SSH_AUTH_SOCK environment variable names when the connection is made.
     It holds the identities of the user running the process, so it is used only if the calling code could connect to
     its socket itself: when the code runs with @ref Qore::PO_NO_FILESYSTEM "PO_NO_FILESYSTEM", or a filesystem or
-    network sandbox denies it access to the socket, there is no agent for it and the other methods are tried
+    network sandbox denies it access to the socket, there is no agent for it and the other methods are tried.  It is
+    not used either if the object cannot log in as that user (see @ref setProcessLogin())
 
     @param enable set to @ref Qore::True "True" to enable SSH agent authentication, @ref Qore::False "False" to disable it
 
@@ -1052,6 +1110,102 @@ nothing SSH2Base::setUseAgent(bool enable) [flags=NAMED_ARGS] {
 */
 bool SSH2Base::getUseAgent() [flags=CONSTANT] {
     return myself->getUseAgent();
+}
+
+//! Sets whether the object can log in as the user running the process, for the next connection
+/** @par Example:
+    @code{.py}
+# the process-wide default is off; this connection belongs to the server itself
+SFTPClient sc("sftp://files@example.com");
+sc.setProcessLogin(True);
+sc.connect();
+    @endcode
+
+    Overrides the default of @ref setDefaultProcessLogin() for this object, for the user name, the key files and the
+    SSH agent together:
+    - @ref Qore::True "True": what is missing in the login is taken from the operating system user running the process,
+      as far as the calling code can access it; a user name, password or keys that were given stay
+    - @ref Qore::False "False": a user name and key files that were taken from that user are removed, and its SSH
+      agent is not used
+
+    @param enable @ref Qore::True "True" to allow it, @ref Qore::False "False" to use only the login given
+
+    An object that trusted code allowed it for can be used by sandboxed code, with the user name that the object has: if
+    sandboxed code calls @ref setUser() with another name, the login of the process is turned off.  This does not apply
+    to an object that has it only from @ref setDefaultProcessLogin().
+
+    If sandboxed code calls this method with @ref Qore::True "True" for an object that trusted code allowed it for, the
+    login of the process is turned off by @ref setUser() with another name whoever calls it, and key files that the
+    sandbox denies are not used.
+
+    @throw SSH2-CONNECTED this method cannot be called when a connection is established
+    @throw PERMISSION-DENIED the caller is sandboxed code or acts for sandboxed code (see
+    @ref isProcessLoginAllowed()), and it is not allowed for this object already
+
+    @see
+    - @ref allowProcessLogin()
+    - @ref getProcessLogin()
+    - @ref isProcessLoginAllowed()
+    - @ref setDefaultProcessLogin()
+
+    @since ssh2 2.2
+*/
+nothing SSH2Base::setProcessLogin(bool enable) [flags=NAMED_ARGS] {
+    myself->setProcessLogin(enable, xsink);
+}
+
+//! Allows an object to log in as the user running the process, as @ref setProcessLogin() with @ref Qore::True "True"
+/** @par Example:
+    @code{.py}
+# trusted initialization of a module that creates clients for the code that uses it
+code allow = SandboxManager::createSystemPolicyCall(sub (object client) { SSH2Base::allowProcessLogin(client); });
+    @endcode
+
+    Only the code that calls this method is checked.  An object that is created for sandboxed code has the sandbox of
+    that code, also for @ref setProcessLogin(); with this method, trusted code can allow the login of the process for
+    such an object in a system policy call (see @ref Qore::SandboxManager::createSystemPolicyCall()).
+
+    @param client the object
+
+    @throw SSH2-CONNECTED this method cannot be called when a connection is established
+    @throw PERMISSION-DENIED the caller is sandboxed code or acts for sandboxed code (see
+    @ref isProcessLoginAllowed()), and it is not allowed for the object already
+
+    @see @ref setProcessLogin()
+
+    @since ssh2 2.2
+*/
+static nothing SSH2Base::allowProcessLogin(Qore::SSH2::SSH2Base[AbstractPrivateData] client) {
+    static_cast<SSH2Client*>(*client)->setProcessLogin(true, xsink);
+}
+
+//! Returns whether the calling code can allow the login of the user running the process for an object
+/** @par Example:
+    @code{.py} bool allowed = SSH2Base::isProcessLoginAllowed(); @endcode
+
+    @return @ref Qore::True "True" if @ref setProcessLogin() can be called with @ref Qore::True "True" by the calling
+    code, @ref Qore::False "False" if that code is sandboxed or acts for sandboxed code.  Trusted code that acts for
+    sandboxed code can do it as the system with @ref Qore::SandboxManager::callWithSystemPolicy()
+
+    @since ssh2 2.2
+*/
+static bool SSH2Base::isProcessLoginAllowed() [flags=RET_VALUE_ONLY] {
+    return ssh2_caller_may_use_process_login();
+}
+
+//! Returns whether the object can log in as the user running the process
+/** @par Example:
+    @code{.py} bool enabled = ssh2client.getProcessLogin(); @endcode
+
+    @return @ref Qore::True "True" if what is missing in the login of the object is taken from the operating system
+    user running the process, @ref Qore::False "False" if not
+
+    @see @ref setProcessLogin()
+
+    @since ssh2 2.2
+*/
+bool SSH2Base::getProcessLogin() [flags=CONSTANT] {
+    return myself->getProcessLogin();
 }
 
 //! Sets the keepalive interval in seconds for the next connection

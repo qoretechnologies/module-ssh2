@@ -4,6 +4,17 @@
 
     @tableofcontents
 
+    @section ssh2v220 ssh2 Module Version 2.2.0
+    - Added @ref Qore::SSH2::SSH2Base::setDefaultProcessLogin() "SSH2Base::setDefaultProcessLogin()",
+      @ref Qore::SSH2::SSH2Base::getDefaultProcessLogin() "SSH2Base::getDefaultProcessLogin()" and the
+      \c QORE_SSH2_DEFAULT_PROCESS_LOGIN environment variable, with which an application makes clients log in only with
+      what they are given, and not with the name, key files or SSH agent of the user running the process.
+      Trusted code can allow it again for one client with @ref Qore::SSH2::SSH2Base::setProcessLogin()
+      "SSH2Base::setProcessLogin()", or for one connection with
+      @ref Ssh2Connections::AbstractSsh2Connection::setProcessLogin() "AbstractSsh2Connection::setProcessLogin()",
+      which also applies to code that the connection is lent to.  @ref Qore::SSH2::SSH2Base::allowProcessLogin()
+      "SSH2Base::allowProcessLogin()" is for modules that create clients for the code that uses them.
+
     @section ssh2v212 ssh2 Module Version 2.1.2
     - SFTP file polling now uses shell globs over the entire filename. A dot, plus sign or parenthesis in a mask
       matches that literal character. SftpPoller 1.8 requires Util 3.2 (<a href="https://github.com/qoretechnologies/qore/issues/9343">qore issue 9343</a>).

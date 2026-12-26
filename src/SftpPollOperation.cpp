@@ -583,7 +583,7 @@ QoreHashNode* SftpPollOperationPriv::handleAuth(ExceptionSink* xsink) {
     }
 
     if (!loggedin) {
-        xsink->raiseException("SSH2CLIENT-AUTH-ERROR", "No proper authentication method found");
+        client->raiseAuthErrorUnlocked(xsink);
         closeIntern(xsink, true);
         return nullptr;
     }

@@ -9,7 +9,8 @@
 
 %prepend-module-path "${SCRIPT_DIR}/../qlib"
 
-%requires ssh2 >= 1.2
+%requires ssh2 >= 2.2
+%requires Ssh2Connections
 %requires SftpClientDataProvider
 %requires QUnit
 %requires Util
@@ -73,6 +74,7 @@ class SftpClientDataProviderTest inherits QUnit::Test {
         # Functional tests (connection required)
         addTestCase("Create file tests", \createFileTests());
         addTestCase("Get file tests", \getFileTests());
+        addTestCase("No login of the process", \noProcessLoginTest());
         addTestCase("Stat tests", \statTests());
         addTestCase("Exists tests", \existsTests());
         addTestCase("List tests", \listTests());
@@ -202,6 +204,31 @@ class SftpClientDataProviderTest inherits QUnit::Test {
 
         # Clean up
         deleteProvider.doRequest({"path": testFile});
+    }
+
+    #! a data provider and a connection without a key log in with nothing of the user running the process
+    noProcessLoginTest() {
+        if (!keyfile) {
+            testSkip("no private key file available");
+        }
+        bool process_login = SSH2Base::getDefaultProcessLogin();
+        on_exit SSH2Base::setDefaultProcessLogin(process_login);
+        SSH2Base::setDefaultProcessLogin(False);
+
+        string url = uri =~ /:\/\// ? uri : "sftp://" + uri;
+        code list_files = sub (hash<auto> opts) {
+            new SftpClientDataProvider({"url": url} + opts).getChildProvider("list").doRequest({"path": "."});
+        };
+        assertThrows("SSH2CLIENT-AUTH-ERROR", "\"keyfile\"", list_files, {});
+        assertThrows("SSH2CLIENT-AUTH-ERROR", "\"keyfile\"", list_files, {"use_agent": True});
+        list_files({"keyfile": keyfile});
+
+        SftpConnection conn({"name": "test", "url": url, "opts": {"use_agent": True}});
+        assertThrows("SSH2CLIENT-AUTH-ERROR", "\"keyfile\"", \conn.get());
+        SftpConnection key_conn({"name": "test", "url": url, "opts": {"keyfile": keyfile}});
+        SFTPClient sc = key_conn.get();
+        on_exit sc.disconnect();
+        assertEq("publickey", sc.getAuthenticatedWith());
     }
 
     getFileTests() {

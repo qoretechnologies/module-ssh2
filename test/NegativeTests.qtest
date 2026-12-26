@@ -772,6 +772,22 @@ class NegativeTests inherits QUnit::Test {
             string out2 = trim(backquote(sprintf("QORE_SSH2_DEFAULT_KNOWN_HOSTS=/tmp/env_kh "
                 "qore %s 2>&1", scr)));
             assertEq("True|1|True|/tmp/env_kh", out2, "env var parsed: explicit known_hosts path");
+
+            # whether a client without a login of its own can use the one of the user running the process
+            {
+                File f();
+                f.open2(scr, O_CREAT | O_WRONLY | O_TRUNC, 0700);
+                f.write("%new-style\n%requires ssh2\n"
+                    "SSH2Client sc(\"ssh://localhost\");\n"
+                    "bool before = SSH2Base::getDefaultProcessLogin();\n"
+                    "setenv(\"QORE_SSH2_DEFAULT_PROCESS_LOGIN\", before ? \"0\" : \"1\");\n"
+                    "printf(\"%y|%y|%y\\n\", before, exists sc.getUser(), SSH2Base::getDefaultProcessLogin());\n");
+            }
+            foreach hash<auto> i in ({"0": "False|False|False", "off": "False|False|False", "1": "True|True|True",
+                "": "True|True|True"}.pairIterator()) {
+                assertEq(i.value, trim(backquote(sprintf("QORE_SSH2_DEFAULT_PROCESS_LOGIN=%s qore %s 2>&1", i.key,
+                    scr))), sprintf("process login %y, read once when the module is initialized", i.key));
+            }
         }
     }
 

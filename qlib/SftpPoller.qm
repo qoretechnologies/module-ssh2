@@ -35,7 +35,7 @@
 %requires DataProvider >= 3.13
 
 module SftpPoller {
-    version = "1.8";
+    version = "1.9";
     desc = "SftpPoller module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -164,6 +164,11 @@ poller.waitStop();
 */
 
 /** @page sftppollerreleasenotes SftpPoller Release Notes
+
+    @section sftppollerv1_9 Version 1.9
+    - @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
+      @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider" can be created with an
+      @ref Qore::SSH2::SFTPClient "SFTPClient" object
 
     @section sftppollerv1_8 Version 1.8
     - glob masks now treat regex punctuation such as <tt>+</tt> and parentheses literally, and match the
@@ -1888,6 +1893,19 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
 
     #! Creates the object from constructor options
     constructor(*hash<auto> options) {
+        init(NOTHING, options);
+    }
+
+    #! Creates the object from a client and constructor options
+    /** @param sftp the client to poll with; its server, login and host key checks are used and not those of the options
+        @param options the constructor options
+    */
+    constructor(SFTPClient sftp, *hash<auto> options) {
+        init(sftp, options);
+    }
+
+    #! Creates the poller
+    private:internal init(*SFTPClient sftp, *hash<auto> options) {
         hash<auto> copts = checkOptions("CONSTRUCTOR-ERROR", ConstructorOptions, options);
         self."binary" = copts."binary" ?? False;
         string url = remove copts.url;
@@ -1949,7 +1967,7 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
             debug("%s", msg);
         };
 
-        poller = new EmbeddedSftpPoller(self, copts);
+        poller = sftp ? new EmbeddedSftpPoller(self, sftp, copts) : new EmbeddedSftpPoller(self, copts);
     }
 
     destructor() {
@@ -2055,6 +2073,14 @@ public class SftpPollerDataProvider inherits SftpPollerDataProviderBase, DataPro
         poller.start();
     }
 
+    #! Creates the object from a client and constructor options
+    /** @param sftp the client to poll with; its server, login and host key checks are used and not those of the options
+        @param options the constructor options
+    */
+    constructor(SFTPClient sftp, *hash<auto> options) : SftpPollerDataProviderBase(sftp, options) {
+        poller.start();
+    }
+
     private hash<DataProviderInfo> getStaticInfoImpl() {
         return ProviderInfo;
     }
@@ -2078,6 +2104,13 @@ public class SftpDelayedPollerDataProvider inherits SftpPollerDataProviderBase, 
 
     #! Creates the object from constructor options
     constructor(*hash<auto> options) : SftpPollerDataProviderBase(options) {
+    }
+
+    #! Creates the object from a client and constructor options
+    /** @param sftp the client to poll with; its server, login and host key checks are used and not those of the options
+        @param options the constructor options
+    */
+    constructor(SFTPClient sftp, *hash<auto> options) : SftpPollerDataProviderBase(sftp, options) {
     }
 
     #! Called when all observers have been added to the object
@@ -2144,6 +2177,11 @@ class EmbeddedSftpPoller inherits SftpPoller {
     }
 
     constructor(SftpPollerDataProviderBase provider, hash<auto> options) : SftpPoller(options) {
+        observable := cast<Observable>(provider);
+    }
+
+    constructor(SftpPollerDataProviderBase provider, SFTPClient sftp, hash<auto> options)
+            : SftpPoller(sftp, options) {
         observable := cast<Observable>(provider);
     }
 
