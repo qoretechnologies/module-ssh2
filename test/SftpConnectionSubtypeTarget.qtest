@@ -167,6 +167,17 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
 %endif
     }
 
+    #! returns the client of the poller
+    private Qore::SSH2::SFTPClient getPollerClient(AbstractDataProvider dp) {
+%ifdef NoReflection
+        testSkip("the reflection module is not available");
+%else
+        object poller = cast<NormalMember>(Class::forName("SftpPollerDataProviderBase").getMember("poller"))
+            .getValue(dp);
+        return cast<NormalMember>(Class::forName("SftpPoller").getMember("sftp")).getValue(poller);
+%endif
+    }
+
     #! the values that the poller of the connection's data provider is created with
     private hash<auto> getExpectedValues() {
         return {
@@ -392,6 +403,16 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         assertEq(-1, values.mask.find("*.*"));
         assertEq(3, values.poll_interval);
         assertEq(pin, values.host_key_sha256);
+
+        # the client that the poller gets from the connection has the caller's interval, or that of the connection
+        foreach bool enable in ((True, False)) {
+            conn.setProcessLogin(enable);
+            foreach hash<auto> row in (({"opts": {"keepalive_interval": 15}, "interval": 15},
+                    {"opts": {"keepalive_interval": 0}, "interval": 0}, {"interval": 30})) {
+                assertEq(row.interval, getPollerClient(create(conn, row.opts)).getKeepalive(),
+                    sprintf("process login %y: %y", enable, row.opts));
+            }
+        }
     }
 
     binaryOptionAndEventTypeTest() {

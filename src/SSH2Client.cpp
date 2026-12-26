@@ -714,6 +714,8 @@ int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
                     || !ssh2_fs_access_allowed_quiet(sshkeys_pub.c_str(), QSEC_READ, "reading SSH public key file"))) {
                 removeAutoKeyFilesUnlocked();
             }
+        } else if (enable) {
+            process_login_set = true;
         }
         return 0;
     }
@@ -724,6 +726,7 @@ int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
     }
 
     process_login = enable;
+    process_login_set = enable;
     process_login_fixed_user = false;
     if (!enable) {
         // remove what was taken from the user running the process
@@ -1031,15 +1034,20 @@ void SSH2Client::deref(ExceptionSink *xsink) {
 }
 
 int SSH2Client::setUser(const char *user) {
+    // the caller is checked before the client is locked
+    bool allowed = ssh2_caller_may_use_process_login();
+
     AutoLocker al(m);
 
     if (sshSessionActiveUnlocked()) {
         return -1;
     }
 
-    if (process_login_fixed_user && sshuser != user) {
-        // the login of the process was allowed only for the user name that the client had
+    if ((process_login_fixed_user || (process_login_set && !allowed)) && sshuser != user) {
+        // the login of the process was allowed only for the user name that the client had: trusted code allowed it for
+        // this client and sandboxed code uses it, or sets another name.  The default of the process is not concerned
         process_login = false;
+        process_login_set = false;
         process_login_fixed_user = false;
         removeAutoKeyFilesUnlocked();
     }

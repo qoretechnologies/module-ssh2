@@ -1130,9 +1130,13 @@ sc.connect();
 
     @param enable @ref Qore::True "True" to allow it, @ref Qore::False "False" to use only the login given
 
+    An object that trusted code allowed it for can be used by sandboxed code, with the user name that the object has: if
+    sandboxed code calls @ref setUser() with another name, the login of the process is turned off.  This does not apply
+    to an object that has it only from @ref setDefaultProcessLogin().
+
     If sandboxed code calls this method with @ref Qore::True "True" for an object that trusted code allowed it for, the
-    login of the process is then bound to the user name that the object has: @ref setUser() with another name turns it
-    off.  Key files that the sandbox denies are not used.
+    login of the process is turned off by @ref setUser() with another name whoever calls it, and key files that the
+    sandbox denies are not used.
 
     @throw SSH2-CONNECTED this method cannot be called when a connection is established
     @throw PERMISSION-DENIED the caller is sandboxed code or acts for sandboxed code (see

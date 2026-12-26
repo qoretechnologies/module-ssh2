@@ -128,6 +128,10 @@ SSH2Base sub get_client(AbstractConnection conn) {
     return cast<SSH2Base>(conn.get(False));
 }
 
+sub set_user(SSH2Base sc, string user) {
+    sc.setUser(user);
+}
+
 SSH2Base sub get_client_for(AbstractConnection conn, string user) {
     SSH2Base sc = get_client(conn);
     sc.setUser(user);
@@ -218,6 +222,7 @@ auto sub provider_file(AbstractConnection conn, string path) {
         addTestCase("one client: a connected client", \connectedTest());
         addTestCase("one client: logins", \clientLoginTest());
         addTestCase("sandboxed code and its own clients", \sandboxTest());
+        addTestCase("sandboxed code and a client of the host", \lentClientTest());
         addTestCase("code with parse options and no sandbox", \optionsTest());
         addTestCase("trusted code that acts for sandboxed code", \trustedTest());
         addTestCase("one connection: the user name", \connectionTest());
@@ -392,6 +397,55 @@ auto sub provider_file(AbstractConnection conn, string path) {
             assertFalse(sc.getProcessLogin(), i.key);
             sc.setProcessLogin(True);
             assertEq("ok", p.callFunction("allow", sc), i.key + ": it is allowed already");
+        }
+    }
+
+    #! sandboxed code uses a client of the host: the login that the host allowed for it is only for its user name
+    lentClientTest() {
+        on_exit SSH2Base::setDefaultProcessLogin(False);
+        foreach hash<auto> i in (getTenants().pairIterator()) {
+            Program p = i.value;
+            foreach bool def in ((False, True)) {
+                SSH2Base::setDefaultProcessLogin(def);
+                foreach string cls in (("SSH2Client", "SFTPClient")) {
+                    string url = (cls == "SFTPClient" ? "sftp" : "ssh") + "://127.0.0.1:1";
+                    string label = sprintf("%s %s default %y", i.key, cls, def);
+                    code make = SSH2Base sub () {
+                        SSH2Base sc = cls == "SFTPClient" ? new SFTPClient(url) : new SSH2Client(url);
+                        sc.setProcessLogin(True);
+                        return sc;
+                    };
+
+                    SSH2Base sc = make();
+                    checkOn(sc, label);
+                    p.callFunction("set_user", sc, process_user);
+                    checkOn(sc, label + ": the same name");
+                    p.callFunction("set_user", sc, "other");
+                    assertFalse(sc.getProcessLogin(), label + ": another name");
+                    assertNothing(getKey(sc), label + ": another name");
+                    assertEq("other", sc.getUser(), label);
+                    # it is not turned on again with the name
+                    p.callFunction("set_user", sc, process_user);
+                    assertFalse(sc.getProcessLogin(), label + ": the first name again");
+                    assertEq("PERMISSION-DENIED", p.callFunction("allow", sc), label);
+
+                    # the host can set another name
+                    sc = make();
+                    sc.setUser("other");
+                    assertTrue(sc.getProcessLogin(), label + ": another name, set by the host");
+                    assertEq(keyfile, getKey(sc), label);
+                    # which is then the name that it is allowed for
+                    p.callFunction("set_user", sc, "other");
+                    assertTrue(sc.getProcessLogin(), label);
+                    p.callFunction("set_user", sc, process_user);
+                    assertFalse(sc.getProcessLogin(), label);
+
+                    # a client that has it from the default of the process keeps it
+                    sc = cls == "SFTPClient" ? new SFTPClient(url) : new SSH2Client(url);
+                    p.callFunction("set_user", sc, "other");
+                    assertEq(def, sc.getProcessLogin(), label + ": not set for the client");
+                }
+            }
         }
     }
 

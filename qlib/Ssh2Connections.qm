@@ -333,6 +333,11 @@ SFTPClient sc = conn.get();
         after one of them has changed, clients of the connection use only the connection's login, until this method is
         called again.
 
+        @note Clients that the connection creates for sandboxed code get the login of the process with a system policy
+        call that the module makes when it is loaded (see @ref Qore::SandboxManager::createSystemPolicyCall()).  If the
+        module was loaded first by code that cannot make such a call, these clients use only the connection's login, and
+        the server refuses them if that is not enough; load the module in trusted code first.
+
         @param enable @ref Qore::True "True" to allow it, @ref Qore::False "False" to use only the connection's login
 
         @throw PERMISSION-DENIED \a enable is @ref Qore::True "True" and the calling code is sandboxed or acts for
@@ -775,7 +780,12 @@ public class SftpConnection inherits AbstractSsh2Connection {
         if (hasProcessLogin()) {
             # the data provider has no option for it: it gets a client of the connection, which has the same target,
             # login and checks
-            return create_object(conf."class", getImpl(False), dp_opts);
+            SFTPClient client = cast<SFTPClient>(getImpl(False));
+            # the only option of a client that the caller can choose
+            if (exists dp_opts.keepalive_interval) {
+                client.setKeepalive(dp_opts.keepalive_interval);
+            }
+            return create_object(conf."class", client, dp_opts);
         }
         return create_object(conf."class", dp_opts);
     }

@@ -246,6 +246,8 @@ private:
     bool process_login = ssh2_get_default_process_login();
     //! if process_login applies only to the current user name: trusted code allowed it for a client of sandboxed code
     bool process_login_fixed_user = false;
+    //! if process_login was allowed with setProcessLogin(), and is not only the default of the process
+    bool process_login_set = false;
     // whether sshuser is the name of the user running the process because no name was given
     bool auto_user = false;
 
