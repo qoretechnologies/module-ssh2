@@ -10,7 +10,8 @@ answered with SSH_FX_NO_SUCH_FILE.
 
 The optional argument is a state directory shared by all connections: the names in its file "listing" (one per
 line) are the entries of the root directory, and a removed file is appended to its file "removed" and is no longer
-listed or found.
+listed or found.  A listed name that names no file is listed as a regular file without a size.  Every path that a
+client stats or opens is appended to its file "requests".
 """
 import os
 import re
@@ -93,6 +94,12 @@ def take_string(data, pos):
     return data[pos + 4:pos + 4 + n], pos + 4 + n
 
 
+def record(path):
+    if state:
+        with open(os.path.join(state, "requests"), "a") as f:
+            f.write(path.decode("utf-8", "replace") + "\n")
+
+
 def new_handle():
     global next_handle
     next_handle += 1
@@ -109,6 +116,7 @@ while True:
     (rid,) = struct.unpack_from(">I", data, 0)
     if ptype in (FXP_STAT, FXP_LSTAT):
         path, _ = take_string(data, 4)
+        record(path)
         s = spec(path)
         if path.rstrip(b"/.") == b"":
             # the root directory, which a poller checks
@@ -123,6 +131,7 @@ while True:
         send(FXP_NAME, struct.pack(">II", rid, 1) + string(p) + string(p) + struct.pack(">I", 0))
     elif ptype == FXP_OPEN:
         path, _ = take_string(data, 4)
+        record(path)
         s = spec(path)
         if s is None:
             status(rid, FX_NO_SUCH_FILE)
@@ -149,7 +158,7 @@ while True:
             for n in entries:
                 s = spec(n.encode())
                 payload += string(n.encode()) + string(("-rw-r--r-- 1 u g 0 Jan 1 00:00 " + n).encode())
-                payload += attrs(s) if s else struct.pack(">I", 0)
+                payload += attrs(s) if s else struct.pack(">II", ATTR_PERMISSIONS, 0o100644)
             send(FXP_NAME, payload)
     elif ptype == FXP_REMOVE:
         path, _ = take_string(data, 4)

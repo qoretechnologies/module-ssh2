@@ -168,6 +168,11 @@ poller.waitStop();
     @section sftppollerv1_9 Version 1.9
     - added the \c max_response_body_size option, a limit for files read into memory; the memory for a file grows
       with the data received; a file over the limit stays on the server, and the poll goes on with the next file
+    - the \c local_dir option was dropped unless \c commit_profile was set, so files were read into memory and the
+      \c atomic_transfer and \c tempfile_template options had no effect; files are now written to \c local_dir,
+      and a local directory that does not exist or cannot be written to is refused by both constructors; a file
+      is written to \c local_dir only if its name, and that of its temporary file, is a plain file name: any other
+      file is skipped, gets no event and stays on the server
     - @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
       @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider" can be created with an
       @ref Qore::SSH2::SFTPClient "SFTPClient" object
@@ -307,7 +312,7 @@ public class SftpPoller {
 %ifndef PO_NO_THREAD_CONTROL
             "start_thread",
 %endif
-            "skip_file_content_retrieval", "commit_profile", "host_key_sha256", "expected_host_key",
+            "skip_file_content_retrieval", "commit_profile", "host_key_sha256", "expected_host_key", "local_dir",
         );
 
         #! all keys
@@ -490,7 +495,9 @@ public class SftpPoller {
           Cannot be set if \c move_remote_file is also set
         - \c encoding: the character encoding for text files received when \c binary is @ref Qore::False "False"
           (ignored when \c binary is @ref Qore::True "True")
-        - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events
+        - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events;
+          a file is written to it only if its name (and with \c atomic_transfer the name of its temporary file) is a
+          plain file name (see isPlainFileName()); any other file is skipped, gets no event and stays on the server
         - \c log_info: a @ref closure "closure" or @ref call_reference "call reference" for logging important
           information; must accept a single string giving the log message
         - \c log_detail: a @ref closure "closure" or @ref call_reference "call reference" for logging detailed
@@ -534,7 +541,7 @@ public class SftpPoller {
         @throw PERMISSION-DENIED a \c keyfile, \c known_hosts or \c local_dir path is given and the creating code is
         restricted from the \c FILESYSTEM functional domain
         @throw SFTPPOLLER-CONSTRUCTOR-ARG-ERROR missing required key, invalid port, poll_interval, error_delay,
-        binary, or encoding given
+        binary, or encoding given; the \c local_dir directory does not exist or cannot be written to
         @throw SFTPCLIENT-PARAMETER-ERROR empty hostname passed
         @throw SOCKET-CONNECT-ERROR error establishing socket connection (no listener, port blocked, etc); timeout
         establishing socket connection
@@ -548,8 +555,11 @@ public class SftpPoller {
         hash<auto> conf = Defaults + nconf{AllKeys};
         # the local paths are the creator's: refused before they are used or anything is transferred
         SftpPoller::checkCreatorPaths(nconf);
+        # a local directory given without a value is none
+        if (conf.hasKey("local_dir") && !exists conf.local_dir) {
+            remove conf.local_dir;
+        }
         if (exists conf.commit_profile) {
-            conf.local_dir = nconf.local_dir;
             validateCommitOptions(conf);
         }
 
@@ -643,7 +653,9 @@ public class SftpPoller {
           it is logged, it gets no event and stays on the server, and the poll goes on with the next file
         - \c keyfile: the SSH key (file and path to it)
         - \c known_hosts: the path to an OpenSSH known_hosts file for host key verification
-        - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events
+        - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events;
+          a file is written to it only if its name (and with \c atomic_transfer the name of its temporary file) is a
+          plain file name (see isPlainFileName()); any other file is skipped, gets no event and stays on the server
         - \c log_info: a @ref closure "closure" or @ref call_reference "call reference" for logging important
           information; must accept a single string giving the log message
         - \c log_detail: a @ref closure "closure" or @ref call_reference "call reference" for logging detailed
@@ -689,7 +701,7 @@ public class SftpPoller {
         @throw PERMISSION-DENIED a \c keyfile, \c known_hosts or \c local_dir path is given and the creating code is
         restricted from the \c FILESYSTEM functional domain
         @throw SFTPPOLLER-CONSTRUCTOR-ARG-ERROR missing required key, invalid port, poll_interval, error_delay,
-        binary, or encoding given
+        binary, or encoding given; the \c local_dir directory does not exist or cannot be written to
         @throw SFTPCLIENT-PARAMETER-ERROR empty hostname passed
         @throw SOCKET-CONNECT-ERROR error establishing socket connection (no listener, port blocked, etc); timeout
         establishing socket connection
@@ -703,8 +715,11 @@ public class SftpPoller {
         hash<auto> conf = Defaults + nconf{AllKeys};
         # the local paths are the creator's: refused before they are used or anything is transferred
         SftpPoller::checkCreatorPaths(nconf);
+        # a local directory given without a value is none
+        if (conf.hasKey("local_dir") && !exists conf.local_dir) {
+            remove conf.local_dir;
+        }
         if (exists conf.commit_profile) {
-            conf.local_dir = nconf.local_dir;
             validateCommitOptions(conf);
         }
 
@@ -712,6 +727,11 @@ public class SftpPoller {
             if (!exists conf{k})
                 throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("required key %y missing from constructor hash "
                     "argument)", k);
+        }
+
+        if (exists conf.local_dir && (!is_dir(conf.local_dir) || !is_writable(conf.local_dir))) {
+            throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("Invalid local directory %y; directory does not exist "
+                "or cannot be written to", conf.local_dir);
         }
 
         conf.poll_interval = int(conf.poll_interval);
@@ -1276,6 +1296,11 @@ public class SftpPoller {
                 logInfo("Current SFTPClient path is %s", sftp.path());
             }
             list<hash<SftpPollerFileEventInfo>> files = getFiles();
+            if (local_dir && files) {
+                # the name of a file comes from the server: with a local directory, a file is written below it only
+                # if its name, and that of its temporary file, is a plain file name
+                files = select files, acceptLocalName($1.name);
+            }
 
             if (files) {
                 logDetail("got new files in %y: %y", path, files);
@@ -1408,6 +1433,34 @@ public class SftpPoller {
         # write data to event hash
         event.data = file_data;
         return event;
+    }
+
+    #! Returns @ref True if a file can be written to \c local_dir under its name; logs a file that is skipped
+    /** The name of a file in a listing comes from the server and must not decide the directory: a file is written
+        below \c local_dir only if its name, and with \c atomic_transfer the name of its temporary file from
+        \c tempfile_template, is a plain file name (see isPlainFileName()).  A file that is skipped gets no event and
+        stays on the server.
+    */
+    private bool acceptLocalName(string name) {
+        if (isPlainFileName(name) && (!atomic_transfer || isPlainFileName(sprintf(tempfile_template, name)))) {
+            return True;
+        }
+        logInfo("%y: a file whose name is not a plain file name is skipped; the file stays on the server", name);
+        return False;
+    }
+
+    #! Returns @ref True if the argument is a plain file name
+    /** A plain file name is not empty, is not \c "." or \c "..", and contains no \c "/" and no NUL character; on
+        Windows, it also contains no \c "\\" and no \c ":".
+    */
+    static bool isPlainFileName(string name) {
+        if (name == "" || name == "." || name == ".." || name =~ /[\/\x00]/) {
+            return False;
+        }
+        if (PlatformOS == "Windows" && name =~ /[\\:]/) {
+            return False;
+        }
+        return True;
     }
 
     #! Retrieves the remote file to local_dir using a temporary file
