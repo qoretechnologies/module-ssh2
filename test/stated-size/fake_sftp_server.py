@@ -5,26 +5,31 @@
 sshd runs it as the subsystem "sftp" on stdin/stdout.  The name of a file gives what the server states and what it
 sends: "<stated>-<actual>[-<byte>]", where <stated> is the size stated in its attributes, or "none" to send no size
 (no SSH_FILEXFER_ATTR_SIZE flag), and <actual> is the number of bytes that reading the file gives; the content is
-<byte> (a letter, default "x") repeated.  The root directory ("/" or "/.") is a directory; any other name is
+<byte> (a letter, default "x") repeated.  A name that ends with "-noclose" names the same file, but the server
+never answers the close of its handle.  The root directory ("/" or "/.") is a directory; any other name is
 answered with SSH_FX_NO_SUCH_FILE.
 
 The optional argument is a state directory shared by all connections: the names in its file "listing" (one per
 line) are the entries of the root directory, and a removed file is appended to its file "removed" and is no longer
 listed or found.  A listed name that names no file is listed as a regular file without a size.  Every path that a
-client stats or opens is appended to its file "requests".
+client stats or opens is appended to its file "requests".  The bytes of a listed name are sent as they are in
+the file, also when they are not valid UTF-8.
+
+A file opened for writing whose name starts with "upload-" takes any data and keeps none of it.
 """
 import os
 import re
 import struct
 import sys
 
-FXP_INIT, FXP_VERSION, FXP_OPEN, FXP_CLOSE, FXP_READ = 1, 2, 3, 4, 5
+FXP_INIT, FXP_VERSION, FXP_OPEN, FXP_CLOSE, FXP_READ, FXP_WRITE = 1, 2, 3, 4, 5, 6
 FXP_LSTAT, FXP_FSTAT, FXP_OPENDIR, FXP_READDIR, FXP_REMOVE = 7, 8, 11, 12, 13
 FXP_REALPATH, FXP_STAT = 16, 17
 FXP_STATUS, FXP_HANDLE, FXP_DATA, FXP_NAME, FXP_ATTRS = 101, 102, 103, 104, 105
 FX_OK, FX_EOF, FX_NO_SUCH_FILE, FX_OP_UNSUPPORTED = 0, 1, 2, 8
 ATTR_SIZE, ATTR_PERMISSIONS = 0x1, 0x4
-NAME = re.compile(r"^(none|\d+)-(\d+)(?:-([a-z]))?$")
+FXF_WRITE = 0x2
+NAME = re.compile(r"^(none|\d+)-(\d+)(?:-([a-z]))?(-noclose)?$")
 
 state = sys.argv[1] if len(sys.argv) > 1 else None
 inp = sys.stdin.buffer
@@ -62,7 +67,7 @@ def state_names(name):
     if not state:
         return []
     try:
-        with open(os.path.join(state, name)) as f:
+        with open(os.path.join(state, name), encoding="utf-8", errors="surrogateescape") as f:
             return [line.strip() for line in f if line.strip()]
     except FileNotFoundError:
         return []
@@ -79,7 +84,7 @@ def spec(path):
     if not m or (state and name in state_names("removed")):
         return None
     stated = None if m.group(1) == "none" else int(m.group(1))
-    return stated, int(m.group(2)), (m.group(3) or "x").encode()
+    return stated, int(m.group(2)), (m.group(3) or "x").encode(), bool(m.group(4))
 
 
 def attrs(s):
@@ -130,10 +135,18 @@ while True:
         p = path if path.startswith(b"/") else b"/" + path
         send(FXP_NAME, struct.pack(">II", rid, 1) + string(p) + string(p) + struct.pack(">I", 0))
     elif ptype == FXP_OPEN:
-        path, _ = take_string(data, 4)
+        path, pos = take_string(data, 4)
         record(path)
+        (pflags,) = struct.unpack_from(">I", data, pos)
         s = spec(path)
-        if s is None:
+        if pflags & FXF_WRITE:
+            if os.path.basename(path.decode("utf-8", "replace")).startswith("upload-"):
+                h = new_handle()
+                handles[h] = None
+                send(FXP_HANDLE, struct.pack(">I", rid) + string(h))
+            else:
+                status(rid, FX_NO_SUCH_FILE)
+        elif s is None:
             status(rid, FX_NO_SUCH_FILE)
         else:
             h = new_handle()
@@ -156,8 +169,9 @@ while True:
             dirs[h] = []
             payload = struct.pack(">II", rid, len(entries))
             for n in entries:
-                s = spec(n.encode())
-                payload += string(n.encode()) + string(("-rw-r--r-- 1 u g 0 Jan 1 00:00 " + n).encode())
+                raw = n.encode("utf-8", "surrogateescape")
+                s = spec(raw)
+                payload += string(raw) + string(b"-rw-r--r-- 1 u g 0 Jan 1 00:00 " + raw)
                 payload += attrs(s) if s else struct.pack(">II", ATTR_PERMISSIONS, 0o100644)
             send(FXP_NAME, payload)
     elif ptype == FXP_REMOVE:
@@ -180,8 +194,15 @@ while True:
             status(rid, FX_EOF)
         else:
             send(FXP_DATA, struct.pack(">I", rid) + string(byte * min(n, actual - offset)))
+    elif ptype == FXP_WRITE:
+        h, _ = take_string(data, 4)
+        status(rid, FX_OK if h in handles and handles[h] is None else FX_NO_SUCH_FILE)
     elif ptype == FXP_CLOSE:
         h, _ = take_string(data, 4)
+        s = handles.get(h)
+        if s and s[3]:
+            # no answer, ever
+            continue
         handles.pop(h, None)
         dirs.pop(h, None)
         status(rid, FX_OK)

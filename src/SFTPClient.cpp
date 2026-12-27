@@ -193,9 +193,14 @@ int SFTPClient::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
     if (adh)
         adh->preDisconnect();
 
-    if (exchange_reader) {
-        // The callback still owns the reservation until its read returns, even after disconnect.
-        exchange_reader->tryClose();
+    // a stream callback still owns its reservation until it returns, even after disconnect: its handle is closed
+    // here, while the session is still there, and its operation fails when the callback returns; each close is
+    // made in non-blocking mode, within the disconnect's timeout, and without the transfer's exception sink
+    if (!stream_callbacks.empty()) {
+        setBlockingUnlocked(false);
+        for (QSftpHelper* h : stream_callbacks) {
+            h->closeForDisconnect(timeout_ms);
+        }
     }
 
     // close sftp session if not null
@@ -1182,11 +1187,20 @@ int64 SFTPClient::sftpGet(const char* remote_file, OutputStream *os, int timeout
         }
         tot += rc;
         {
+            StreamCallbackHelper callback(*this, qh);
             AutoUnlocker unlock(m);
             os->write(buf.get(), rc, xsink);
-            if (*xsink) {
-                return -1;
-            }
+        }
+        // another operation may have used the session while the lock was released; the mode is set before any
+        // return, so that the handle is also closed in non-blocking mode
+        setBlockingUnlocked(false);
+        if (*xsink) {
+            return -1;
+        }
+        if (!qh) {
+            xsink->raiseException("SFTPCLIENT-GET-ERROR", "the session was closed while the output stream was "
+                "written to; total read: " QLLD " while reading '%s'", (int64)tot, fname.c_str());
+            return -1;
         }
     }
 
@@ -1409,11 +1423,20 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
     while (true) {
         int64 r;
         {
+            StreamCallbackHelper callback(*this, qh);
             AutoUnlocker unlocker(m);
             r = is->read(buf.get(), QSSH2_BUFSIZE, xsink);
-            if (*xsink) {
-                return -1;
-            }
+        }
+        // another operation may have used the session while the lock was released; the mode is set before any
+        // return, so that the handle is also closed in non-blocking mode
+        setBlockingUnlocked(false);
+        if (*xsink) {
+            return -1;
+        }
+        if (!qh) {
+            xsink->raiseException("SFTPCLIENT-PUT-ERROR", "the session was closed while the input stream was read; "
+                "total written: " QLLD " while writing '%s'", (int64)size, file.c_str());
+            return -1;
         }
         if (!r) {
             break;
@@ -1912,6 +1935,26 @@ int QSftpHelper::closeIntern() {
     sftp_handle = 0;
 
     return rc;
+}
+
+void QSftpHelper::closeForDisconnect(int disconnect_timeout_ms) {
+    if (!sftp_handle) {
+        return;
+    }
+    int rc;
+    while ((rc = libssh2_sftp_close_handle(sftp_handle)) == LIBSSH2_ERROR_EAGAIN) {
+        // a wait without an exception sink: a timeout or an error of the wait is no error of the transfer
+        if (client->waitSocketUnlocked(disconnect_timeout_ms) <= 0) {
+            // libssh2 retains the handle on EAGAIN: the transport is shut down, so that the next close observes EOF
+            // and releases the handle's state; the disconnect then goes on with the transport shut down
+            client->socket.shutdown();
+            do {
+                rc = libssh2_sftp_close_handle(sftp_handle);
+            } while (rc == LIBSSH2_ERROR_EAGAIN);
+            break;
+        }
+    }
+    sftp_handle = nullptr;
 }
 
 int QSftpHelper::waitSocket() {

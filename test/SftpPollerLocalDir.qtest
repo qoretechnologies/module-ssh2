@@ -84,6 +84,7 @@ class SftpPollerLocalDirTest inherits QUnit::Test {
         addTestCase("atomic_transfer and tempfile_template", \atomicTransferTest());
         addTestCase("a local directory that cannot be used", \badLocalDirTest());
         addTestCase("a file whose name is not a plain file name is skipped", \plainNameTest());
+        addTestCase("a file whose name is not valid in its encoding is skipped", \invalidNameTest());
         set_return_value(main());
     }
 
@@ -291,6 +292,31 @@ class SftpPollerLocalDirTest inherits QUnit::Test {
         assertFalse(is_file(tmp.path + "/20-20-a"), "nothing is written beside the directory");
     }
 
+    invalidNameTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        TmpDir tmp("sftp-poller-invalid-name-");
+        # both transfer ways
+        foreach bool atomic in ((False, True)) {
+            string label = atomic ? "temporary file" : "local file";
+            string path = tmp.path + "/" + (atomic ? "atomic" : "direct");
+            mkdir(path);
+            # a name with a byte that is not valid UTF-8 (an ordinary Latin-1 name) between two plain names
+            setListingBinary(binary("20-20-a\nlatin-") + <e9> + binary("\n30-30-b\n"));
+            CollectSftpPoller poller(getPollerOptions() + {"local_dir": path, "atomic_transfer": atomic});
+            on_exit poller.disconnectClient();
+            list<string> listed = map $1.name, poller.getFiles();
+            assertEq(3, listed.size(), label);
+            assertFalse(listed[1].isEncodingValid(), label);
+            assertTrue(poller.runOnce(), label);
+            checkLocalFiles(poller, path, label);
+            assertEq(("20-20-a", "30-30-b"), localFiles(path), label);
+            assertEq(("20-20-a", "30-30-b"), sort(getRemoved()), label);
+            assertEq((), (select getRequests(), $1 =~ /latin-/), label);
+        }
+    }
+
     badLocalDirTest() {
         if (skip_reason) {
             testSkip(skip_reason);
@@ -311,6 +337,15 @@ class SftpPollerLocalDirTest inherits QUnit::Test {
     }
 
     #! Sets the root directory's listing of the server and clears its removed files
+    private setListingBinary(binary data) {
+        File f();
+        f.open2(state + "/listing", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(data);
+        f.close();
+        unlink(state + "/removed");
+        unlink(state + "/requests");
+    }
+
     private setListing(list<string> names) {
         File f();
         f.open2(state + "/listing", O_CREAT | O_TRUNC | O_WRONLY, 0600);

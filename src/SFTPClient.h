@@ -37,8 +37,10 @@
 #include <time.h>
 #include <stdarg.h>
 
+#include <algorithm>
 #include <atomic>
 #include <string>
+#include <vector>
 
 DLLLOCAL QoreClass* initSFTPClientClass(QoreNamespace& ns);
 DLLLOCAL extern qore_classid_t CID_SFTP_CLIENT;
@@ -97,6 +99,16 @@ public:
         return closeIntern();
     }
 
+    //! Closes the handle for a disconnect while the transfer's stream callback runs in another call
+    /** The transfer's thread may be in its stream's code with the transfer's exception sink, so nothing here
+        touches that sink: an error of this close is reported to no one, and the transfer reports its own error when
+        its stream returns.  The close is made in non-blocking mode and waits at most the disconnect's timeout; if it
+        times out, the transport is shut down, so that libssh2 releases the handle, and the disconnect goes on.
+
+        @param disconnect_timeout_ms the timeout of the disconnect in milliseconds
+    */
+    DLLLOCAL void closeForDisconnect(int disconnect_timeout_ms);
+
     DLLLOCAL void err(const char* fmt, ...);
 
     //! raises an exception reporting error codes captured earlier instead of the live session state
@@ -121,8 +133,31 @@ class SFTPClient : public SSH2Client {
 
     friend class QSftpHelper;
     friend class SftpExchange;
-    // Protected by m. A stream callback can disconnect the session reentrantly.
-    QSftpHelper* exchange_reader = nullptr;
+    // Protected by m: the handles of the operations whose stream callbacks run with m released (get(), put() and
+    // the upload of an exchange).  A callback, or another thread while it runs, can disconnect the session: a
+    // disconnect closes these handles while the session is still there, and each operation fails when its callback
+    // returns.  An exchange and a poll operation are refused while one runs.
+    std::vector<QSftpHelper*> stream_callbacks;
+
+    //! Registers the handle of an operation for the time its stream callback runs with m released
+    /** m is held when it is created and when it is destroyed: declare it before the AutoUnlocker.
+    */
+    class StreamCallbackHelper {
+    public:
+        DLLLOCAL StreamCallbackHelper(SFTPClient& c, QSftpHelper& h) : client(c), handle(h) {
+            client.stream_callbacks.push_back(&handle);
+        }
+
+        DLLLOCAL ~StreamCallbackHelper() {
+            auto i = std::find(client.stream_callbacks.begin(), client.stream_callbacks.end(), &handle);
+            assert(i != client.stream_callbacks.end());
+            client.stream_callbacks.erase(i);
+        }
+
+    private:
+        SFTPClient& client;
+        QSftpHelper& handle;
+    };
     friend class SftpPollOperationPriv;
 
 protected:
@@ -204,7 +239,7 @@ public:
     */
     DLLLOCAL int reservePollOperation(ExceptionSink* xsink) {
         AutoLocker al(m);
-        if (exchange_reader) {
+        if (!stream_callbacks.empty()) {
             xsink->raiseException("SFTP-EXCHANGE-BUSY", "a stream callback owns this client");
             return -1;
         }

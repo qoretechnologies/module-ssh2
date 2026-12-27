@@ -497,7 +497,8 @@ public class SftpPoller {
           (ignored when \c binary is @ref Qore::True "True")
         - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events;
           a file is written to it only if its name (and with \c atomic_transfer the name of its temporary file) is a
-          plain file name (see isPlainFileName()); any other file is skipped, gets no event and stays on the server
+          plain file name (see isPlainFileName()); any other file is skipped, gets no event (also with
+          \c skip_file_content_retrieval) and stays on the server
         - \c log_info: a @ref closure "closure" or @ref call_reference "call reference" for logging important
           information; must accept a single string giving the log message
         - \c log_detail: a @ref closure "closure" or @ref call_reference "call reference" for logging detailed
@@ -655,7 +656,8 @@ public class SftpPoller {
         - \c known_hosts: the path to an OpenSSH known_hosts file for host key verification
         - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events;
           a file is written to it only if its name (and with \c atomic_transfer the name of its temporary file) is a
-          plain file name (see isPlainFileName()); any other file is skipped, gets no event and stays on the server
+          plain file name (see isPlainFileName()); any other file is skipped, gets no event (also with
+          \c skip_file_content_retrieval) and stays on the server
         - \c log_info: a @ref closure "closure" or @ref call_reference "call reference" for logging important
           information; must accept a single string giving the log message
         - \c log_detail: a @ref closure "closure" or @ref call_reference "call reference" for logging detailed
@@ -1442,6 +1444,7 @@ public class SftpPoller {
         stays on the server.
     */
     private bool acceptLocalName(string name) {
+        # a name that is not valid in its encoding is skipped too: it cannot be matched or made a path
         if (isPlainFileName(name) && (!atomic_transfer || isPlainFileName(sprintf(tempfile_template, name)))) {
             return True;
         }
@@ -1450,10 +1453,13 @@ public class SftpPoller {
     }
 
     #! Returns @ref True if the argument is a plain file name
-    /** A plain file name is not empty, is not \c "." or \c "..", and contains no \c "/" and no NUL character; on
-        Windows, it also contains no \c "\\" and no \c ":".
+    /** A plain file name is valid in its encoding, is not empty, is not \c "." or \c "..", and contains no \c "/"
+        and no NUL character; on Windows, it also contains no \c "\\" and no \c ":".
     */
     static bool isPlainFileName(string name) {
+        if (!name.isEncodingValid()) {
+            return False;
+        }
         if (name == "" || name == "." || name == ".." || name =~ /[\/\x00]/) {
             return False;
         }

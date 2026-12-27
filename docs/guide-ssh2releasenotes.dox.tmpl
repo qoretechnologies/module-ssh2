@@ -13,6 +13,10 @@
       \c max_response_body_size option of @ref Ssh2Connections::SftpConnection "SftpConnection" and of
       @ref SftpPoller::SftpPoller "SftpPoller"; a download checks for a cancellation of its thread while data
       keeps arriving.
+    - A transfer with a stream (@ref Qore::SSH2::SFTPClient::get() "SFTPClient::get()" and
+      @ref Qore::SSH2::SFTPClient::put() "SFTPClient::put()") fails when the stream returns if the client was
+      disconnected in the meantime, by the stream's code or by another thread; an exchange or a poll operation of the
+      client is refused while the stream's code runs.
     - Added @ref Qore::SSH2::SSH2Base::setDefaultProcessLogin() "SSH2Base::setDefaultProcessLogin()",
       @ref Qore::SSH2::SSH2Base::getDefaultProcessLogin() "SSH2Base::getDefaultProcessLogin()" and the
       \c QORE_SSH2_DEFAULT_PROCESS_LOGIN environment variable, with which an application makes clients log in only with
