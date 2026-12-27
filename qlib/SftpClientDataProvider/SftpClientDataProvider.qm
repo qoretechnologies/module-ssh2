@@ -28,7 +28,7 @@
 
 %requires(reexport) DataProvider
 %requires(reexport) ssh2 >= 2.1
-%requires FileLocationHandler
+%requires FileLocationHandler >= 3.12
 
 module SftpClientDataProvider {
     version = "2.1";
@@ -237,7 +237,8 @@ module SftpClientDataProvider {
     - the \c keyfile constructor option is refused with \c PERMISSION-DENIED when the code that creates the provider
       is restricted from the file system, and the \c location of the \c get-file-location and
       \c create-file-location actions is refused when the calling code is restricted from a functional domain of the
-      location's handler, also for the code that a host-created provider was lent to
+      location's handler, also for the code that a host-created provider was lent to; for such code, a \c conn
+      location with any option is refused if the code is restricted from the file system or the network
       (<a href="https://github.com/qoretechnologies/module-ssh2/issues/128">issue 128</a>)
     - Added publish-verified and acquire-verified actions with typed commit receipts.
     - added host-key verification constructor options: \c known_hosts, \c host_key_policy,

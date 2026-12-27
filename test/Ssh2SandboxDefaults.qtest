@@ -210,7 +210,8 @@ hash<auto> sub client_defaults() {
         list<SSH2Base> clients = (new SSH2Client(urls[0]), new SFTPClient("sftp://127.0.0.1:1"));
         foreach SSH2Base sc in (clients) {
             assertNothing(sc.getUser(), sc.className() + ": there is no user name");
-            assertThrows("SSH2CLIENT-CONNECT-ERROR", "no user name was given", \sc.connect(), 5s, sc.className());
+            assertThrows("SSH2CLIENT-CONNECT-ERROR", "no user name was given.*add a user name and a password or a key file",
+                \sc.connect(), 5s, sc.className());
         }
         SSH2Client named(urls[1]);
         assertEq("other", named.getUser(), "a user name that is given is used");

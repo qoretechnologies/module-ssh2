@@ -582,9 +582,8 @@ auto sub provider_file(AbstractConnection conn, string path) {
                     if (conn instanceof SftpConnection) {
                         assertEq(binary("test\n"), file_pgm.callFunction("poll_file", conn, path), label);
                         assertEq(binary("test\n"), file_pgm.callFunction("provider_file", conn, path).data, label);
-                        # the restricted code cannot load the module of the poller
-                        assertEq(i.key == "sandbox" ? "ok" : "INVALID-FUNCTION-ACCESS",
-                            p.callFunction("get_poller", conn), label);
+                        # the connection loads the module of the poller also for code that cannot load it
+                        assertEq("ok", p.callFunction("get_poller", conn), label);
                     }
                     conn.setProcessLogin(False);
                     assertEq("SSH2CLIENT-AUTH-ERROR", p.callFunction("login", conn), label + ": off");
