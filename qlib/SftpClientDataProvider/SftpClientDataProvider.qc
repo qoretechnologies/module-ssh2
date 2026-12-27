@@ -338,7 +338,8 @@ sub sftp_check_creator_file_access(string what) {
     @throw PERMISSION-DENIED the calling code is restricted from a functional domain of the location's handler
 */
 sub sftp_check_caller_location(string location) {
-    string scheme = (location =~ x/^(\w+):\/\//)[0] ?? "file";
+    # the scheme as FileLocationHandler reads it
+    string scheme = (location =~ x/^([A-Za-z0-9_][A-Za-z0-9_+.-]*):\/\//)[0] ?? "file";
     AbstractFileLocationHandler handler;
     try {
         handler = FileLocationHandler::getHandler(scheme);
@@ -355,6 +356,18 @@ sub sftp_check_caller_location(string location) {
     if (dom && SandboxManager::isLentToRestricted(dom)) {
         throw "PERMISSION-DENIED", sprintf("the calling code may not use this %y location, as it is restricted from "
             "a functional domain of its handler", scheme);
+    }
+    # the domains of a conn location are only those of the options that name a file or a proxy; its handler gives the
+    # options that the caller adds to the handler that it resolves the location to, which judges the calling code as
+    # SandboxManager::isCallerRestricted() does; for the code that a host-created provider was lent to, which that does
+    # not see, any options are refused here if that code is restricted from the file system or the network
+    if (opts && (scheme == "conn" || scheme == "connection")
+            && ((SandboxManager::isLentToRestricted(DOM_FILESYSTEM)
+                    && !SandboxManager::isCallerRestricted(DOM_FILESYSTEM))
+                || (SandboxManager::isLentToRestricted(DOM_NETWORK)
+                    && !SandboxManager::isCallerRestricted(DOM_NETWORK)))) {
+        throw "PERMISSION-DENIED", "the options of the location cannot be used: the calling code is restricted from the "
+            "FILESYSTEM or NETWORK functional domain";
     }
 }
 }

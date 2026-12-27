@@ -11,6 +11,7 @@
 %requires QUnit
 %requires FsUtil
 %requires DataProvider
+%requires FileLocationHandler
 %requires SftpClientDataProvider
 %requires SftpPoller
 %requires Ssh2Connections
@@ -49,6 +50,18 @@ string sub request_direct(string child, hash<auto> req) {
     try {
         SftpClientDataProvider dp({\"url\": \"" + Url + "\"});
         auto rv = dp.getChildProviderEx(child).doRequest(req);
+        return rv.error ?? \"ok\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+";
+
+        #! makes a request with an action data provider
+        const RequestChild = "
+string sub request_child(DataProvider::AbstractDataProvider dp, hash<auto> req) {
+    try {
+        auto rv = dp.doRequest(req);
         return rv.error ?? \"ok\";
     } catch (hash<ExceptionInfo> ex) {
         return ex.err;
@@ -112,16 +125,6 @@ string sub store(SftpPoller poller, string local_path) {
     }
 }
 
-# makes a request with an action data provider
-string sub request_child(AbstractDataProvider dp, hash<auto> req) {
-    try {
-        auto rv = dp.doRequest(req);
-        return rv.error ?? \"ok\";
-    } catch (hash<ExceptionInfo> ex) {
-        return ex.err;
-    }
-}
-
 # gets a client from a connection or a data provider from it, with the given data provider options
 string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> opts) {
     try {
@@ -141,6 +144,9 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
     }
 
     private {
+        #! schemes that the test registers with the handler of http locations
+        const OtherSchemes = ("x-caller-file-access", "x.caller+file");
+
         #! the directory of the test
         string dir;
         #! a key file (with its public key file) that every caller could read
@@ -152,6 +158,7 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
     }
 
     constructor() : QUnit::Test("CallerFileAccess", "1.0", \ARGV) {
+        map FileLocationHandler::registerHandler($1, FileLocationHandler::getHandler("http")), OtherSchemes;
         dir = make_tmp_dir("ssh2-caller-file-access-");
         keyfile = dir + "/id_test";
         input = dir + "/input.txt";
@@ -281,6 +288,32 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
             assertEq("PARSE-ERROR", getProgram("nofs", mode).callFunction("request", dp, child,
                 common{child} + {"location": "file://" + input + "{encoding=(%EVAL=1+2)}"}),
                 "nofs lent location without a literal value " + child + " " + mode);
+            # returns the error of the request with the location, with an action provider that the host created
+            code<string(string, string)> request = string sub (string kind, string loc) {
+                return getProgram(kind, mode).callFunction("request_child", dp.getChildProviderEx(child),
+                    common{child} + {"location": loc});
+            };
+            foreach string conn_scheme in ("conn", "connection") {
+                string url = conn_scheme + "://no-such-connection/x";
+                # any option, also with one that has a functional domain which the code is not restricted from
+                foreach hash<auto> i in (
+                    {"nofs": "timeout=1000"}, {"nofs": "proxy=http://127.0.0.1:1,timeout=1000"},
+                    {"nonet": "timeout=1000"}, {"nonet": "ssl_cert_path=/etc/hostname,timeout=1000"},
+                ) {
+                    string loc = sprintf("%s{%s}", url, i.firstValue());
+                    assertEq("PERMISSION-DENIED", request(i.firstKey(), loc),
+                        sprintf("%s lent %s %s %s", i.firstKey(), child, loc, mode));
+                }
+                # without options, the connection decides
+                assertNeq("PERMISSION-DENIED", request("nofs", url),
+                    sprintf("nofs lent %s %s %s", child, url, mode));
+            }
+            # the handler of a scheme with any character that FileLocationHandler accepts decides
+            foreach string other_scheme in (OtherSchemes) {
+                string url = other_scheme + "://127.0.0.1:1/x";
+                assertEq("PERMISSION-DENIED", request("nonet", url), sprintf("nonet lent %s %s %s", child, url, mode));
+                assertNeq("PERMISSION-DENIED", request("nofs", url), sprintf("nofs lent %s %s %s", child, url, mode));
+            }
         }
 
         # the local path of SftpPoller::getStoreFile() of a poller that the host created and lent
@@ -334,6 +367,9 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
             case "nofs":
                 p = new Program(PO_NEW_STYLE | PO_NO_FILESYSTEM);
                 break;
+            case "nonet":
+                p = new Program(PO_NEW_STYLE | PO_NO_NETWORK);
+                break;
             case "sandbox": {
                 SandboxManager sm();
                 sm.setFilesystemDefaultPolicy(False);
@@ -346,7 +382,9 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
                 break;
         }
         p.setExecMode(Modes{mode});
-        p.parse(Source + RequestDirect, kind);
+        # the clients cannot be used in the source of code restricted from the network
+        p.parse(kind == "nonet" ? "%modern\n%requires DataProvider\n" + RequestChild
+            : Source + RequestDirect + RequestChild, kind);
         return p;
     }
 
