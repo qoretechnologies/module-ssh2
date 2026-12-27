@@ -103,6 +103,18 @@
           "source": "A local directory that will be used to retrieve files",
           "message": "Místní adresář, který bude použit k načítání souborů"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file",
+          "message": "Limit v bajtech pro soubor, který poller načítá do paměti; `0` (výchozí) znamená bez limitu; soubory zapisované do místního souboru nebo do streamu limit nemají.  Soubor nad limitem se zaznamená do logu, nedostane žádnou událost a zůstane na serveru, a dotazování pokračuje dalším souborem"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "Maximální velikost souboru v paměti"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "Limit v bajtech pro soubor načtený do paměti"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWFzaw.desc": {
           "source": "The glob mask to use to match files to poll; will be treated as a regex if `regex` is `true`",
           "message": "Maska typu glob pro vyhledávání souborů k sledování; bude zpracována jako regulární výraz, pokud je `regex` `true`"

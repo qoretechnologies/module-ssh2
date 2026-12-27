@@ -11,6 +11,18 @@
           "source": "SFTP Connection",
           "message": "SFTP 연결"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the client reads into memory (`getFile()`, `getTextFile()` and the files that the `sftppoller` data provider reads into memory); `0` or no value (the default) means no limit, and with no value the data provider takes its own option.  A file written to a local file or to a stream has no limit.  The memory for a file grows with the data received; the size that the server states is not used",
+          "message": "클라이언트가 메모리로 읽는 파일의 한도(바이트)입니다(`getFile()`, `getTextFile()` 및 데이터 공급자 `sftppoller`가 메모리로 읽는 파일). `0` 또는 값 없음(기본값)은 한도 없음을 의미하며, 값이 없으면 데이터 공급자가 자체 옵션을 사용합니다.  로컬 파일이나 스트림에 기록되는 파일에는 한도가 없습니다.  파일용 메모리는 받은 데이터에 따라 늘어나며, 서버가 밝힌 크기는 사용되지 않습니다"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "메모리 내 최대 파일 크기"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "메모리로 읽는 파일의 한도(바이트)"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.short_desc": {
           "source": "A connection to a server with SFTP",
           "message": "SFTP가 있는 서버에 대한 연결"

@@ -44,7 +44,8 @@ static const char* SFTP_POLL_TIMEOUT = "SFTPCLIENT-TIMEOUT";
 
 SftpPollOperationPriv::SftpPollOperationPriv(QoreObject* self, QoreObject* client_obj, SFTPClient* client,
         const char* path, int timeout_ms) : SocketPollOperationBase(self), client_obj(client_obj), client(client),
-        path(path), timeout_ms(timeout_ms), data(new BinaryNode) {
+        path(path), timeout_ms(timeout_ms), max_size(client->getMaxResponseBodySize()),
+        read_buf(new char[QSSH2_SFTP_READ_BUFSIZE]), data(new BinaryNode) {
     assert(client_obj);
     assert(client);
     // the client's private data is referenced for the life of this object; the DGC-visible
@@ -321,7 +322,6 @@ bool SftpPollOperationPriv::retryAfterConnectionLoss() {
 
     // discard anything read from the dead session
     abs_path.clear();
-    file_size = 0;
     file_permissions = 0;
     bytes_read = 0;
     read_calls = 0;
@@ -745,11 +745,8 @@ QoreHashNode* SftpPollOperationPriv::handleStat(ExceptionSink* xsink) {
         return nullptr;
     }
 
-    file_size = attrs.filesize;
+    // the size that the server states is not used: the memory for the file grows with the data received
     file_permissions = attrs.permissions;
-    if (file_size) {
-        data->preallocate(file_size);
-    }
 
     state = SftpPollState::OPEN;
     return nullptr;
@@ -772,22 +769,31 @@ QoreHashNode* SftpPollOperationPriv::handleOpen(ExceptionSink* xsink) {
 }
 
 QoreHashNode* SftpPollOperationPriv::handleRead(ExceptionSink* xsink) {
-    while (bytes_read < file_size) {
-        ssize_t rc = libssh2_sftp_read(sftp_handle, (char*)data->getPtr() + bytes_read,
-            file_size - bytes_read);
+    // the file is read until its end
+    while (true) {
+        ssize_t rc = libssh2_sftp_read(sftp_handle, read_buf.get(), QSSH2_SFTP_READ_BUFSIZE);
         if (rc == LIBSSH2_ERROR_EAGAIN) {
             return getSessionPollInfo(xsink);
         }
         if (rc < 0) {
-            sessionError(xsink, "libssh2_sftp_read(" QLLD ") failed: total read: " QLLD " while reading "
-                "'%s' size " QLLD, (int64)(file_size - bytes_read), (int64)bytes_read, abs_path.c_str(),
-                (int64)file_size);
+            sessionError(xsink, "libssh2_sftp_read() failed: total read: " QLLD " while reading '%s'",
+                (int64)bytes_read, abs_path.c_str());
             closeIntern(xsink, false);
             return nullptr;
         }
         if (!rc) {
-            // the server returned end of file before the size reported by stat() was reached
             break;
+        }
+        if (SFTPClient::checkMemoryRead(max_size, bytes_read, rc, SFTP_POLL_METHOD, abs_path.c_str(),
+                xsink)) {
+            closeIntern(xsink, false);
+            return nullptr;
+        }
+        data->append(read_buf.get(), rc);
+        if (data->size() != bytes_read + rc) {
+            xsink->outOfMemory();
+            closeIntern(xsink, false);
+            return nullptr;
         }
         bytes_read += rc;
 
@@ -796,8 +802,6 @@ QoreHashNode* SftpPollOperationPriv::handleRead(ExceptionSink* xsink) {
             return nullptr;
         }
     }
-
-    data->setSize(bytes_read);
 
     state = SftpPollState::CLOSE;
     return nullptr;

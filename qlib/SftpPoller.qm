@@ -166,6 +166,8 @@ poller.waitStop();
 /** @page sftppollerreleasenotes SftpPoller Release Notes
 
     @section sftppollerv1_9 Version 1.9
+    - added the \c max_response_body_size option, a limit for files read into memory; the memory for a file grows
+      with the data received; a file over the limit stays on the server, and the poll goes on with the next file
     - @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
       @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider" can be created with an
       @ref Qore::SSH2::SFTPClient "SFTPClient" object
@@ -297,6 +299,7 @@ public class SftpPoller {
         const OptionalKeys = (
             "path", "user", "pass", "keyfile", "regex_mask", "minage", "encoding", "log_info", "log_detail",
             "known_hosts", "host_key_policy", "verify_host_key", "use_agent", "keepalive_interval",
+            "max_response_body_size",
             "log_debug", "binary", "delete_remote_file", "move_remote_file",
 %ifndef PO_NO_PROCESS_CONTROL
             "sleep",
@@ -353,6 +356,9 @@ public class SftpPoller {
 
         #! keepalive interval in seconds; 0 disables keepalive
         *int keepalive_interval;
+
+        #! the limit in bytes of a file read into memory; 0 means no limit
+        *int max_response_body_size;
 
         #! path(s) to poll
         softlist<string> path = ".";
@@ -632,6 +638,9 @@ public class SftpPoller {
         - \c host_key_policy: the policy for unknown host keys: \c "reject", \c "tofu" or \c "tofu-session" (see
           @ref applyClientOptions())
         - \c keepalive_interval: the keepalive interval in seconds; 0 disables keepalive
+        - \c max_response_body_size: the limit in bytes of a file read into memory; 0 (the default) means no limit;
+          files written to a local file or a stream have no limit; a file over the limit is an error of its entry:
+          it is logged, it gets no event and stays on the server, and the poll goes on with the next file
         - \c keyfile: the SSH key (file and path to it)
         - \c known_hosts: the path to an OpenSSH known_hosts file for host key verification
         - \c local_dir: a local directory to use to transfer remote files so large file data does not appear in events
@@ -857,6 +866,9 @@ public class SftpPoller {
           preceded by the key type (see @ref Qore::SSH2::SSH2Base::setExpectedHostKey()); an empty string sets none
         - \c use_agent: enables SSH agent authentication
         - \c keepalive_interval: the keepalive interval in seconds; 0 disables keepalive
+        - \c max_response_body_size: the limit in bytes of a file read into memory; 0 (the default) means no limit;
+          files written to a local file or a stream have no limit; a file over the limit is an error of its entry:
+          it is logged, it gets no event and stays on the server, and the poll goes on with the next file
 
         @throw OPTION-VALUE-ERROR invalid \c host_key_policy value
         @throw SSH2-HOSTKEY-FINGERPRINT-ERROR invalid \c expected_host_key value
@@ -882,6 +894,9 @@ public class SftpPoller {
         }
         if (exists options.keepalive_interval) {
             sftp.setKeepalive(options.keepalive_interval);
+        }
+        if (exists options.max_response_body_size) {
+            sftp.setMaxResponseBodySize(options.max_response_body_size);
         }
     }
 
@@ -1281,7 +1296,19 @@ public class SftpPoller {
                                     fh = retrieveFile(fh);
                                 }
                             } else {
-                                fh = getRemoteFileData(fh);
+                                try {
+                                    fh = getRemoteFileData(fh);
+                                } catch (hash<ExceptionInfo> ex) {
+                                    if (ex.err != "SFTPCLIENT-RESPONSE-BODY-TOO-LARGE") {
+                                        rethrow;
+                                    }
+                                    # a file over the limit for a file read into memory is an error of its entry:
+                                    # it stays on the server, it gets no event, and the poll goes on with the next
+                                    # file
+                                    logInfo("%y: %s: %s; the file stays on the server", fh.filepath, ex.err,
+                                        ex.desc);
+                                    continue;
+                                }
                             }
                         }
 
@@ -1367,23 +1394,19 @@ public class SftpPoller {
 
     #! Retrieves remote file data and adds it to the event data
     hash<SftpPollerFileEventInfo> getRemoteFileData(hash<SftpPollerFileEventInfo> event) {
-        # get file to binary or string stream
-        OutputStream outstream = self."binary"
-            ? new BinaryOutputStream()
-            : (encoding.val() ? new StringOutputStream(encoding) : new StringOutputStream());
-
-        logInfo("Retrieving %y (%d bytes) to memory", event.filepath, event.size);
+        logInfo("Retrieving %y (stated size: %y) to memory", event.filepath, event.size);
         date start = now_us();
-        sftp.get(event.name, outstream);
+        # the file is read to its end, within the limit of the client for a file read into memory
+        # (max_response_body_size)
+        data file_data = self."binary"
+            ? sftp.getFile(event.name)
+            : sftp.getTextFile(event.name, NOTHING, encoding.val() ? encoding : NOTHING);
         event.transfer_time = now_us() - start;
-        logInfo("Retrieved %y in %y", event.filepath, event.transfer_time);
+        logInfo("Retrieved %d byte%s of %y in %y", file_data.size(), file_data.size() == 1 ? "" : "s", event.filepath,
+            event.transfer_time);
 
         # write data to event hash
-        event += {
-            "data": self."binary"
-                ? cast<BinaryOutputStream>(outstream).getData()
-                : cast<StringOutputStream>(outstream).getData(),
-        };
+        event.data = file_data;
         return event;
     }
 
@@ -1394,16 +1417,11 @@ public class SftpPoller {
         string tmp_path = normalize_dir(local_dir + DirSep + tmp_name);
         string local_path = normalize_dir(local_dir + DirSep + event.name);
 
-        logInfo("Using local dir %y to stream %y -> %y (%d bytes)", local_dir, event.filepath,
+        logInfo("Using local dir %y to stream %y -> %y (stated size: %y)", local_dir, event.filepath,
             tmp_path, event.size);
         date start = now_us();
-        if (event.size) {
-            # stream remote file to local file
-            sftp.retrieveFile(event.name, tmp_path);
-        } else {
-            File f();
-            f.open2(tmp_path, O_CREAT | O_WRONLY | O_TRUNC);
-        }
+        # the remote file is read to its end whatever size its listing states
+        int bytes = sftp.retrieveFile(event.name, tmp_path);
 
         # move to target filename after transfer to ensure atomicity
         if (tmp_path != local_path) {
@@ -1416,7 +1434,7 @@ public class SftpPoller {
             "transfer_time": now_us() - start,
             "local_path": local_path,
         };
-        logInfo("Streamed %d byte%s from %y -> %y in %y", event.size, event.size == 1 ? "" : "s", event.filepath,
+        logInfo("Streamed %d byte%s from %y -> %y in %y", bytes, bytes == 1 ? "" : "s", event.filepath,
             local_path, event.transfer_time);
         return event;
     }
@@ -1426,22 +1444,17 @@ public class SftpPoller {
         # add filename
         string local_path = normalize_dir(local_dir + DirSep + event.name);
 
-        logInfo("Using local dir %y to stream %y -> %y (%d bytes)", local_dir, event.filepath, local_path,
+        logInfo("Using local dir %y to stream %y -> %y (stated size: %y)", local_dir, event.filepath, local_path,
             event.size);
         date start = now_us();
-        if (event.size) {
-            # stream remote file to local file
-            sftp.retrieveFile(event.name, local_path);
-        } else {
-            File f();
-            f.open2(local_path, O_CREAT | O_WRONLY | O_TRUNC);
-        }
+        # the remote file is read to its end whatever size its listing states
+        int bytes = sftp.retrieveFile(event.name, local_path);
 
         event += {
             "transfer_time": now_us() - start,
             "local_path": local_path,
         };
-        logInfo("Streamed %d byte%s from %y -> %y in %y", event.size, event.size == 1 ? "" : "s", event.filepath,
+        logInfo("Streamed %d byte%s from %y -> %y in %y", bytes, bytes == 1 ? "" : "s", event.filepath,
             local_path, event.transfer_time);
         return event;
     }
@@ -1757,6 +1770,16 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
                 "type": AbstractDataProviderTypeMap."int",
                 "desc": "Keepalive interval in seconds; 0 disables keepalive; default: 60",
                 "default_value": 60,
+            },
+
+            "max_response_body_size": <DataProviderOptionInfo>{
+                "display_name": "Maximum file size in memory",
+                "short_desc": "The limit in bytes of a file read into memory",
+                "type": AbstractDataProviderTypeMap."int",
+                "desc": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no "
+                    "limit; files written to a local file or a stream have no limit.  A file over the limit is "
+                    "logged, gets no event and stays on the server, and the poll goes on with the next file",
+                "default_value": 0,
             },
 
             "local_dir": <DataProviderOptionInfo>{

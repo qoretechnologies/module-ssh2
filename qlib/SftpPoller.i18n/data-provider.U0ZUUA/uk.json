@@ -103,6 +103,18 @@
           "source": "A local directory that will be used to retrieve files",
           "message": "Локальний каталог, який використовуватиметься для отримання файлів"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file",
+          "message": "Обмеження в байтах для файлу, який опитувач читає в пам'ять; `0` (типово) означає без обмеження; файли, що записуються в локальний файл або потік, не мають обмеження.  Файл понад обмеження записується в журнал, не отримує події та залишається на сервері, а опитування продовжується з наступним файлом"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "Максимальний розмір файлу в пам'яті"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "Обмеження в байтах для файлу, що читається в пам'ять"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWFzaw.desc": {
           "source": "The glob mask to use to match files to poll; will be treated as a regex if `regex` is `true`",
           "message": "Маска glob для збігу файлів під час опитування; оброблятиметься як регулярний вираз, якщо `regex` має значення `true`"

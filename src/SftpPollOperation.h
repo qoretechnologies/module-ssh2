@@ -196,8 +196,11 @@ private:
     //! the open remote file handle
     LIBSSH2_SFTP_HANDLE* sftp_handle = nullptr;
 
-    //! the size of the remote file as reported by the server
-    size_t file_size = 0;
+    //! the limit in bytes of the file read into memory, from the client when the operation is created; 0: no limit
+    int64 max_size = 0;
+
+    //! the buffer that each read fills; the file's data grows with what is received
+    std::unique_ptr<char[]> read_buf;
 
     //! the permissions of the remote file as reported by the server
     unsigned long file_permissions = 0;

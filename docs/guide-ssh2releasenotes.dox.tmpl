@@ -5,6 +5,14 @@
     @tableofcontents
 
     @section ssh2v220 ssh2 Module Version 2.2.0
+    - The memory for a file that @ref Qore::SSH2::SFTPClient::getFile() "SFTPClient::getFile()",
+      @ref Qore::SSH2::SFTPClient::getTextFile() "SFTPClient::getTextFile()" and
+      @ref Qore::SSH2::SFTPClient::startPollGetFile() "SFTPClient::startPollGetFile()" read grows with the data
+      received, and every SFTP download reads the file until its end; a limit for files read into memory is set with
+      @ref Qore::SSH2::SFTPClient::setMaxResponseBodySize() "SFTPClient::setMaxResponseBodySize()" or the
+      \c max_response_body_size option of @ref Ssh2Connections::SftpConnection "SftpConnection" and of
+      @ref SftpPoller::SftpPoller "SftpPoller"; a download checks for a cancellation of its thread while data
+      keeps arriving.
     - Added @ref Qore::SSH2::SSH2Base::setDefaultProcessLogin() "SSH2Base::setDefaultProcessLogin()",
       @ref Qore::SSH2::SSH2Base::getDefaultProcessLogin() "SSH2Base::getDefaultProcessLogin()" and the
       \c QORE_SSH2_DEFAULT_PROCESS_LOGIN environment variable, with which an application makes clients log in only with

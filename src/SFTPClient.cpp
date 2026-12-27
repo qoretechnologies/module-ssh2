@@ -840,8 +840,6 @@ BinaryNode* SFTPClient::sftpGetFile(const char* file, int timeout_ms, ExceptionS
         qh.err("libssh2_sftp_stat(%s) returned an error", fname.c_str());
         return nullptr;
     }
-    //printd(5, "SFTPClient::sftpGetFile() permissions: %lo\n", attrs.permissions);
-    size_t fsize = attrs.filesize;
 
     {
         QoreSocketTimeoutHelper th(socket, "getFile (open)");
@@ -865,28 +863,42 @@ BinaryNode* SFTPClient::sftpGetFile(const char* file, int timeout_ms, ExceptionS
     // close file
     // errors can be ignored, because by the time we close, we should have already what we want
 
-    // create binary node for return with the size the server gave us on stat
+    // the memory for the file grows with the data received: the size that the server states is not used, and the
+    // file is read until its end
     SimpleRefHolder<BinaryNode> bn(new BinaryNode);
-    bn->preallocate(fsize);
+    std::unique_ptr<char[]> buf(new char[QSSH2_SFTP_READ_BUFSIZE]);
+    int64 limit = max_response_body_size;
 
     QoreSocketThroughputHelper th(socket, false);
 
     size_t tot = 0;
-    while (fsize - tot) {
-        while ((rc = libssh2_sftp_read(*qh, (char*)bn->getPtr() + tot, fsize - tot)) == LIBSSH2_ERROR_EAGAIN) {
+    unsigned reads = 0;
+    while (true) {
+        while ((rc = libssh2_sftp_read(*qh, buf.get(), QSSH2_SFTP_READ_BUFSIZE)) == LIBSSH2_ERROR_EAGAIN) {
             if (qh.waitSocket())
                 return nullptr;
         }
         if (rc < 0) {
-            qh.err("libssh2_sftp_read(" QLLD ") failed: total read: " QLLD " while reading '%s' size " QLLD, fsize - tot, tot, fname.c_str(), fsize);
+            qh.err("libssh2_sftp_read() failed: total read: " QLLD " while reading '%s'", tot, fname.c_str());
             return nullptr;
         }
-        if (rc)
-            tot += rc;
-        if (tot >= fsize)
+        if (!rc) {
             break;
+        }
+        // while data keeps arriving, nothing waits: a cancellation of the thread is checked every few reads
+        if (!(++reads % QSSH2_SFTP_CANCEL_CHECK_INTERVAL) && qore_check_cancel(xsink, "SFTPClient::getFile")) {
+            return nullptr;
+        }
+        if (checkMemoryRead(limit, tot, rc, "SFTPClient::getFile", fname.c_str(), xsink)) {
+            return nullptr;
+        }
+        bn->append(buf.get(), rc);
+        if (bn->size() != tot + rc) {
+            xsink->outOfMemory();
+            return nullptr;
+        }
+        tot += rc;
     }
-    bn->setSize(tot);
 
     th.finalize(tot);
 
@@ -920,7 +932,6 @@ QoreStringNode* SFTPClient::sftpGetTextFile(const char* file, int timeout_ms, co
         qh.err("libssh2_sftp_stat(%s) returned an error", fname.c_str());
         return nullptr;
     }
-    size_t fsize = attrs.filesize;
 
     {
         QoreSocketTimeoutHelper th(socket, "getTextFile (open)");
@@ -943,28 +954,51 @@ QoreStringNode* SFTPClient::sftpGetTextFile(const char* file, int timeout_ms, co
     // close file
     // errors can be ignored, because by the time we close, we should already have what we want
 
-    // create buffer for return with the size the server gave us on stat + 1 byte for termination char
-    SimpleRefHolder<QoreStringNode> str(new QoreStringNode(encoding));
-    str->allocate(fsize + 1);
+    // the memory for the text grows with the data received: the size that the server states is not used, and the
+    // file is read until its end
+    // the text is collected in a binary buffer, whose growth is checked, and then given to the string
+    SimpleRefHolder<BinaryNode> bn(new BinaryNode);
+    std::unique_ptr<char[]> buf(new char[QSSH2_SFTP_READ_BUFSIZE]);
+    int64 limit = max_response_body_size;
 
     QoreSocketThroughputHelper th(socket, false);
 
     size_t tot = 0;
-    while (fsize - tot) {
-        while ((rc = libssh2_sftp_read(*qh, (char*)str->getBuffer() + tot, fsize - tot)) == LIBSSH2_ERROR_EAGAIN) {
+    unsigned reads = 0;
+    while (true) {
+        while ((rc = libssh2_sftp_read(*qh, buf.get(), QSSH2_SFTP_READ_BUFSIZE)) == LIBSSH2_ERROR_EAGAIN) {
             if (qh.waitSocket())
                 return nullptr;
         }
         if (rc < 0) {
-            qh.err("libssh2_sftp_read(" QLLD ") failed: total read: " QLLD " while reading '%s' size " QLLD, fsize - tot, tot, fname.c_str(), fsize);
+            qh.err("libssh2_sftp_read() failed: total read: " QLLD " while reading '%s'", tot, fname.c_str());
             return nullptr;
         }
-        if (rc)
-            tot += rc;
-        if (tot >= fsize)
+        if (!rc) {
             break;
+        }
+        // while data keeps arriving, nothing waits: a cancellation of the thread is checked every few reads
+        if (!(++reads % QSSH2_SFTP_CANCEL_CHECK_INTERVAL) && qore_check_cancel(xsink, "SFTPClient::getTextFile")) {
+            return nullptr;
+        }
+        if (checkMemoryRead(limit, tot, rc, "SFTPClient::getTextFile", fname.c_str(), xsink)) {
+            return nullptr;
+        }
+        bn->append(buf.get(), rc);
+        if (bn->size() != tot + rc) {
+            xsink->outOfMemory();
+            return nullptr;
+        }
+        tot += rc;
     }
-    str->terminate(tot);
+    // the terminating character
+    bn->append("", 1);
+    if (bn->size() != tot + 1) {
+        xsink->outOfMemory();
+        return nullptr;
+    }
+    SimpleRefHolder<QoreStringNode> str(new QoreStringNode(static_cast<char*>(bn->giveBuffer()), tot, tot + 1,
+        encoding));
 
     th.finalize(tot);
 
@@ -1006,8 +1040,6 @@ int64 SFTPClient::sftpRetrieveFile(const char* remote_file, const char* local_fi
         qh.err("libssh2_sftp_stat(%s) returned an error", fname.c_str());
         return -1;
     }
-    //printd(5, "SFTPClient::sftpGetFile() permissions: %lo\n", attrs.permissions);
-    size_t fsize = attrs.filesize;
 
     {
         QoreSocketTimeoutHelper th(socket, "getFile (open)");
@@ -1034,39 +1066,38 @@ int64 SFTPClient::sftpRetrieveFile(const char* remote_file, const char* local_fi
         return -1;
 
     // allocate a buffer for reading
-    std::unique_ptr<char[]> buf(new char[QSSH2_BUFSIZE]);
+    std::unique_ptr<char[]> buf(new char[QSSH2_SFTP_READ_BUFSIZE]);
 
     QoreSocketThroughputHelper th(socket, false);
 
     size_t tot = 0;
 
+    // the file is read until its end: the size that the server states is not used
+    unsigned reads = 0;
     while (true) {
-        size_t bs = fsize - tot;
-        if (!bs)
-            break;
-        if (bs > QSSH2_BUFSIZE)
-            bs = QSSH2_BUFSIZE;
-
-        while ((rc = libssh2_sftp_read(*qh, buf.get(), bs)) == LIBSSH2_ERROR_EAGAIN) {
+        while ((rc = libssh2_sftp_read(*qh, buf.get(), QSSH2_SFTP_READ_BUFSIZE)) == LIBSSH2_ERROR_EAGAIN) {
             if (qh.waitSocket()) {
                 assert(*xsink);
                 return -1;
             }
         }
         if (rc < 0) {
-            qh.err("libssh2_sftp_read(" QLLD ") failed: total read: " QLLD " while reading '%s' size " QLLD, fsize - tot, tot, fname.c_str(), fsize);
+            qh.err("libssh2_sftp_read() failed: total read: " QLLD " while reading '%s'", tot, fname.c_str());
             assert(*xsink);
             return -1;
         }
-        if (rc) {
-            tot += rc;
-            if (f.write(buf.get(), rc, xsink) < 0) {
-                assert(*xsink);
-                return -1;
-            }
-        }
-        if (tot >= fsize)
+        if (!rc) {
             break;
+        }
+        // while data keeps arriving, nothing waits: a cancellation of the thread is checked every few reads
+        if (!(++reads % QSSH2_SFTP_CANCEL_CHECK_INTERVAL) && qore_check_cancel(xsink, "SFTPClient::retrieveFile")) {
+            return -1;
+        }
+        tot += rc;
+        if (f.write(buf.get(), rc, xsink) < 0) {
+            assert(*xsink);
+            return -1;
+        }
     }
 
     th.finalize(tot);
@@ -1101,8 +1132,6 @@ int64 SFTPClient::sftpGet(const char* remote_file, OutputStream *os, int timeout
         qh.err("libssh2_sftp_stat(%s) returned an error", fname.c_str());
         return -1;
     }
-    //printd(5, "SFTPClient::sftpGetFile() permissions: %lo\n", attrs.permissions);
-    size_t fsize = attrs.filesize;
 
     {
         QoreSocketTimeoutHelper th(socket, "getFile (open)");
@@ -1124,42 +1153,41 @@ int64 SFTPClient::sftpGet(const char* remote_file, OutputStream *os, int timeout
     }
 
     // allocate a buffer for reading
-    std::unique_ptr<char[]> buf(new char[QSSH2_BUFSIZE]);
+    std::unique_ptr<char[]> buf(new char[QSSH2_SFTP_READ_BUFSIZE]);
 
     QoreSocketThroughputHelper th(socket, false);
 
     size_t tot = 0;
 
+    // the file is read until its end: the size that the server states is not used
+    unsigned reads = 0;
     while (true) {
-        size_t bs = fsize - tot;
-        if (!bs)
-            break;
-        if (bs > QSSH2_BUFSIZE)
-            bs = QSSH2_BUFSIZE;
-
-        while ((rc = libssh2_sftp_read(*qh, buf.get(), bs)) == LIBSSH2_ERROR_EAGAIN) {
+        while ((rc = libssh2_sftp_read(*qh, buf.get(), QSSH2_SFTP_READ_BUFSIZE)) == LIBSSH2_ERROR_EAGAIN) {
             if (qh.waitSocket()) {
                 assert(*xsink);
                 return -1;
             }
         }
         if (rc < 0) {
-            qh.err("libssh2_sftp_read(" QLLD ") failed: total read: " QLLD " while reading '%s' size " QLLD, fsize - tot, tot, fname.c_str(), fsize);
+            qh.err("libssh2_sftp_read() failed: total read: " QLLD " while reading '%s'", tot, fname.c_str());
             assert(*xsink);
             return -1;
         }
-        if (rc) {
-            tot += rc;
-            {
-                AutoUnlocker unlock(m);
-                os->write(buf.get(), rc, xsink);
-                if (*xsink) {
-                return 0;
-                }
+        if (!rc) {
+            break;
+        }
+        // while data keeps arriving, nothing waits: a cancellation of the thread is checked every few reads
+        if (!(++reads % QSSH2_SFTP_CANCEL_CHECK_INTERVAL) && qore_check_cancel(xsink, "SFTPClient::get")) {
+            return -1;
+        }
+        tot += rc;
+        {
+            AutoUnlocker unlock(m);
+            os->write(buf.get(), rc, xsink);
+            if (*xsink) {
+                return -1;
             }
         }
-        if (tot >= fsize)
-            break;
     }
 
     th.finalize(tot);

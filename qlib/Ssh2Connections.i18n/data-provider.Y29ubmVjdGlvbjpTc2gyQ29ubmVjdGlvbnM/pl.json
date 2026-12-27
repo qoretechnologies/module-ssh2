@@ -11,6 +11,18 @@
           "source": "SFTP Connection",
           "message": "Połączenie SFTP"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the client reads into memory (`getFile()`, `getTextFile()` and the files that the `sftppoller` data provider reads into memory); `0` or no value (the default) means no limit, and with no value the data provider takes its own option.  A file written to a local file or to a stream has no limit.  The memory for a file grows with the data received; the size that the server states is not used",
+          "message": "Limit w bajtach dla pliku, który klient wczytuje do pamięci (`getFile()`, `getTextFile()` oraz pliki, które dostawca danych `sftppoller` wczytuje do pamięci); `0` lub brak wartości (domyślnie) oznacza brak limitu, a bez wartości dostawca danych używa własnej opcji.  Plik zapisywany do pliku lokalnego lub strumienia nie ma limitu.  Pamięć dla pliku rośnie wraz z odebranymi danymi; rozmiar podany przez serwer nie jest używany"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "Maksymalny rozmiar pliku w pamięci"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "Limit w bajtach dla pliku wczytywanego do pamięci"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.short_desc": {
           "source": "A connection to a server with SFTP",
           "message": "Połączenie z serwerem z obsługą SFTP"

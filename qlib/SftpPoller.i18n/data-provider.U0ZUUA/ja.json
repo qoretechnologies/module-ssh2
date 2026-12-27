@@ -103,6 +103,18 @@
           "source": "A local directory that will be used to retrieve files",
           "message": "ファイルの取得に使用するローカルディレクトリ"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file",
+          "message": "ポーラーがメモリに読み込むファイルの上限 (バイト)。`0` (デフォルト) は上限なしを意味します。ローカルファイルまたはストリームに書き込まれるファイルには上限がありません。上限を超えるファイルはログに記録され、イベントを受け取らずにサーバー上に残り、ポーリングは次のファイルに進みます"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "メモリ内の最大ファイルサイズ"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "メモリに読み込むファイルの上限 (バイト)"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWFzaw.desc": {
           "source": "The glob mask to use to match files to poll; will be treated as a regex if `regex` is `true`",
           "message": "ポーリング対象のファイルにマッチさせるために使用するGlobマスク。`regex` が `true` の場合は正規表現として扱われます"
