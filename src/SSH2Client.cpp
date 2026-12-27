@@ -772,8 +772,8 @@ void SSH2Client::raiseAuthErrorUnlocked(ExceptionSink* xsink) const {
         return;
     }
     xsink->raiseException("SSH2CLIENT-AUTH-ERROR", "No proper authentication method found: neither a password nor a "
-        "key was given (for a connection, a password in the URL or the \"keyfile\" option), and the login of the user "
-        "running the process is not used (see SSH2Base::setDefaultProcessLogin())");
+        "key was given, and the login of the user running the process is not used; add a password or a key file (for a "
+        "connection, the password in the URL or the \"keyfile\" option)");
 }
 
 void SSH2Client::setKnownHostsIntern() {
@@ -2215,7 +2215,8 @@ int SSH2Client::checkConnectPreconditionsUnlocked(ExceptionSink* xsink) {
     if (sshuser.empty()) {
         xsink && xsink->raiseException(SSH2CLIENT_CONNECT_ERROR, process_login ? "ssh user must not be NOTHING"
             : "ssh user must not be NOTHING: no user name was given, and the name of the user running the process is "
-            "not used (see SSH2Base::setDefaultProcessLogin())");
+            "not used; add a user name and a password or a key file (for a connection, the user name and the password "
+            "in the URL, as in \"sftp://user:password@host\", or the \"keyfile\" option)");
         return -1;
     }
 
