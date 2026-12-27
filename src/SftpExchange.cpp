@@ -70,15 +70,16 @@ bool qualifiedServer(LIBSSH2_SESSION* session, const std::string& profile) {
 
 SFTPClient::ExchangePeerStatus SFTPClient::prepareExchangeUnlocked(const std::string& profile,
         const std::string& pin, int timeout, std::string& fingerprint, ExceptionSink& err) {
-    if (!supportedProfile(profile) || (profile == "hosted-immutable" && !isDigest(pin))) {
-        err.raiseException("SFTP-EXCHANGE-UNSUPPORTED", "no qualified agreement for this endpoint profile");
-        return ExchangePeerStatus::Unsupported;
-    }
-    if (exchange_reader || checkPollOpUnlocked("SFTP exchange", &err)) {
+    // a client that a stream callback or a poll operation owns is refused first, whatever the profile
+    if (!stream_callbacks.empty() || checkPollOpUnlocked("SFTP exchange", &err)) {
         if (!err) {
             err.raiseException("SFTP-EXCHANGE-BUSY", "a stream callback owns this client");
         }
         return ExchangePeerStatus::Failed;
+    }
+    if (!supportedProfile(profile) || (profile == "hosted-immutable" && !isDigest(pin))) {
+        err.raiseException("SFTP-EXCHANGE-UNSUPPORTED", "no qualified agreement for this endpoint profile");
+        return ExchangePeerStatus::Unsupported;
     }
     auto status = ExchangePeerStatus::Failed;
     auto check_peer = [&]() {
@@ -345,8 +346,7 @@ private:
         while (!qore_check_cancel(&err, "SFTP upload")) {
             int64 n;
             {
-                client.exchange_reader = &handle;
-                ScopeGuard release = MakeGuard([&]() { client.exchange_reader = nullptr; });
+                SFTPClient::StreamCallbackHelper callback(client, handle);
                 AutoUnlocker unlock(client.m);
                 n = input->read(buf.data(), buf.size(), &err);
             }

@@ -478,6 +478,10 @@ nothing SFTPClient::chmod(string path, int mode, timeout timeout = 60s) [flags=N
 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
+    The stream is written to without the lock of the client, so the stream's code, or another thread meanwhile,
+    can use the client; if the session is disconnected meanwhile, the transfer fails when the write returns.  An
+    exchange and a poll operation of the client are refused with \c SFTP-EXCHANGE-BUSY while the stream is written to.
+
     @param remote_path the remote pathname of the file to retrieve
     @param output_stream the output stream to write to
     @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
@@ -485,7 +489,8 @@ nothing SFTPClient::chmod(string path, int mode, timeout timeout = 60s) [flags=N
     @return the number of bytes transferred
 
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
-    @throw SFTPCLIENT-GET-ERROR error retrieving SFTP data
+    @throw SFTPCLIENT-GET-ERROR error retrieving SFTP data; the session was disconnected while the stream was written
+    to
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
 
     @see
@@ -800,6 +805,10 @@ int SFTPClient::transferFile(string local_path, string remote_path, timeout time
 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
+    The stream is read without the lock of the client, so the stream's code, or another thread meanwhile, can use
+    the client; if the session is disconnected meanwhile, the transfer fails when the read returns.  An exchange and
+    a poll operation of the client are refused with \c SFTP-EXCHANGE-BUSY while the stream is read.
+
     @param input_stream the input stream to upload to the server
     @param remote_path the remote path name on the server
     @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
@@ -808,6 +817,7 @@ int SFTPClient::transferFile(string local_path, string remote_path, timeout time
     @return the number of bytes actually sent
 
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
+    @throw SFTPCLIENT-PUT-ERROR the session was disconnected while the stream was read
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
 
     @see

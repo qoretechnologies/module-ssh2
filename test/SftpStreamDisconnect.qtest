@@ -1,0 +1,379 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# test-platform: macos - SFTP over a loopback sshd started per connection by a relay, and stream callbacks that run without the client's lock
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.2
+
+%try-module process
+%define NoProcess
+%endtry
+
+%requires Util
+%requires FsUtil
+%requires QUnit
+
+%exec-class SftpStreamDisconnectTest
+
+#! An output stream that calls a closure before it keeps each block
+class CallbackOutputStream inherits OutputStream {
+    public {
+        binary data = binary();
+        int writes = 0;
+    }
+
+    private {
+        code cb;
+    }
+
+    constructor(code cb) {
+        self.cb = cb;
+    }
+
+    write(binary data) {
+        ++writes;
+        cb();
+        self.data += data;
+    }
+
+    close() {
+    }
+}
+
+#! An input stream of a given size that calls a closure before each read
+class CallbackInputStream inherits InputStream {
+    public {
+        int reads = 0;
+    }
+
+    private {
+        code cb;
+        int left;
+    }
+
+    constructor(int size, code cb) {
+        left = size;
+        self.cb = cb;
+    }
+
+    *binary read(int limit) {
+        ++reads;
+        cb();
+        if (!left) {
+            return;
+        }
+        int n = min(limit, left);
+        left -= n;
+        return binary(strmul("u", n));
+    }
+
+    int peek() {
+        return left ? ord("u") : -1;
+    }
+}
+
+#! A disconnect while a stream callback of SFTPClient::get() or put() runs
+/** get() writes to its output stream, and put() reads its input stream, without the lock of the client: the
+    stream's code or another thread can use the client meanwhile.  A disconnect then closes the transfer's file
+    handle while the session is still there, the transfer fails when the stream returns, and the client works
+    for the next call.  An exchange and a poll operation are refused while a stream callback runs.  The test's sshd
+    is the one of SftpStatedSize.qtest (test/stated-size/).
+*/
+class SftpStreamDisconnectTest inherits QUnit::Test {
+    private {
+        #! the directory of the server's keys and configuration
+        TmpDir dir;
+
+%ifndef NoProcess
+        #! the relay that starts sshd for each connection
+        *Process relay;
+%endif
+
+        #! the URL of the server
+        string url;
+
+        #! the client's options
+        hash<auto> client_opts;
+
+        #! the state directory of the server
+        string state;
+
+        #! the reason why the server cannot be started, if any
+        *string skip_reason;
+
+        #! the process-wide default known_hosts file, which the test restores
+        *string default_known_hosts;
+    }
+
+    constructor() : QUnit::Test("SftpStreamDisconnect", "1.0", \ARGV) {
+        dir = new TmpDir("sftp-stream-disconnect-");
+        # no client uses the user's known_hosts file: the test's server listens on a new port each time, and only
+        # its expected host key is checked
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile("");
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+        addTestCase("get(): the output stream disconnects the client", \getDisconnectTest());
+        addTestCase("get(): the output stream reconnects and uses the client", \getReconnectTest());
+        addTestCase("get(): another thread disconnects the client", \getThreadDisconnectTest());
+        addTestCase("get(): nested transfers and a disconnect", \nestedGetTest());
+        addTestCase("put(): the input stream disconnects the client", \putDisconnectTest());
+        addTestCase("a disconnect whose close of the transfer's handle is not answered", \unansweredCloseTest());
+        addTestCase("an exchange and a poll are refused while a stream runs", \busyTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+%ifdef NoProcess
+        skip_reason = "the process module is not available";
+%else
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen", "python3") {
+            if (system("command -v " + bin + " >/dev/null 2>&1")) {
+                skip_reason = sprintf("%s is not available", bin);
+                return;
+            }
+        }
+        string d = dir.path;
+        state = d + "/state";
+        mkdir(state);
+        # sshd does not run in the current directory: the paths it gets are absolute
+        string script_dir = normalize_dir(get_script_dir());
+        foreach string key in ("hk", "ck") {
+            if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s/%s", d, key))) {
+                throw "TEST-ERROR", "ssh-keygen failed";
+            }
+        }
+        copy_file(d + "/ck.pub", d + "/authorized_keys");
+        File f();
+        f.open2(d + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("HostKey %s/hk\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\nLogLevel ERROR\n"
+            "Subsystem sftp %s %s/stated-size/fake_sftp_server.py %s\n", d, d, get_python(), script_dir, state));
+        f.close();
+        string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
+            d + "/sshd_config"));
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = relay.readStdout(64, 30s);
+            if (!exists s) {
+                throw "TEST-ERROR", sprintf("the relay did not start: %s", relay.readStderr(4096, 0) ?? "");
+            }
+            line += s;
+        }
+        url = sprintf("sftp://%s@127.0.0.1:%d", getusername(), int(trim(line)));
+        client_opts = {
+            "keyfile": d + "/ck",
+            "expected_host_key": fp,
+            "use_agent": False,
+        };
+%endif
+    }
+
+    globalTearDown() {
+%ifndef NoProcess
+        if (relay) {
+            if (relay.running()) {
+                relay.terminate();
+            }
+            relay.wait();
+        }
+%endif
+    }
+
+    private SFTPClient getClient() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        SFTPClient sc(url);
+        sc.setKeys(client_opts.keyfile, client_opts.keyfile + ".pub");
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        return sc;
+    }
+
+    private static string content(int len, string byte = "x") {
+        return strmul(byte, len);
+    }
+
+    #! Checks that the client works after a failed transfer
+    private checkClient(SFTPClient sc) {
+        assertEq(binary(content(10, "z")), sc.getFile("/10-10-z"), "the client works after the transfer");
+    }
+
+    getDisconnectTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        CallbackOutputStream os(sub () { sc.disconnect(); });
+        assertThrows("SFTPCLIENT-GET-ERROR", "the session was closed while the output stream was written to",
+            \sc.get(), ("/0-200000-a", os));
+        assertEq(1, os.writes);
+        checkClient(sc);
+    }
+
+    getReconnectTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        list<binary> inner = ();
+        CallbackOutputStream os(sub () {
+            if (!inner) {
+                sc.disconnect();
+                sc.connect();
+                inner += sc.getFile("/0-20-b");
+            }
+        });
+        assertThrows("SFTPCLIENT-GET-ERROR", "the session was closed while the output stream was written to",
+            \sc.get(), ("/0-200000-a", os));
+        assertEq((binary(content(20, "b")),), inner, "the stream's own transfer on the new session");
+        checkClient(sc);
+    }
+
+    getThreadDisconnectTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        Queue in_callback();
+        Queue disconnected();
+        int calls = 0;
+        CallbackOutputStream os(sub () {
+            if (++calls == 1) {
+                in_callback.push(True);
+                assertTrue(disconnected.get(30s));
+            }
+        });
+        Counter done(1);
+        background sub () {
+            on_exit done.dec();
+            try {
+                assertTrue(in_callback.get(30s));
+                sc.disconnect();
+            } catch (hash<ExceptionInfo> ex) {
+                printf("%s\n", get_exception_string(ex));
+            }
+            disconnected.push(True);
+        }();
+        on_exit done.waitForZero();
+        assertThrows("SFTPCLIENT-GET-ERROR", "the session was closed while the output stream was written to",
+            \sc.get(), ("/0-200000-a", os));
+        done.waitForZero();
+        checkClient(sc);
+    }
+
+    nestedGetTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        *hash<ExceptionInfo> inner_ex;
+        CallbackOutputStream inner(sub () { sc.disconnect(); });
+        CallbackOutputStream outer(sub () {
+            if (!inner.writes) {
+                # the outer transfer's handle is closed; the inner one runs on a new session, and its stream's
+                # disconnect happens while both callbacks run
+                sc.disconnect();
+                try {
+                    sc.get("/0-200000-b", inner);
+                } catch (hash<ExceptionInfo> ex) {
+                    inner_ex = ex;
+                }
+            }
+        });
+        assertThrows("SFTPCLIENT-GET-ERROR", "the session was closed while the output stream was written to",
+            \sc.get(), ("/0-200000-a", outer));
+        assertEq(1, inner.writes);
+        assertEq("SFTPCLIENT-GET-ERROR", inner_ex.err);
+        assertRegex("the session was closed while the output stream was written to", inner_ex.desc);
+        checkClient(sc);
+    }
+
+    putDisconnectTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        int calls = 0;
+        CallbackInputStream is(100000, sub () {
+            if (++calls == 2) {
+                sc.disconnect();
+            }
+        });
+        assertThrows("SFTPCLIENT-PUT-ERROR", "the session was closed while the input stream was read",
+            \sc.put(), (is, "/upload-a"));
+        assertEq(2, is.reads);
+        # an upload without a disconnect
+        CallbackInputStream all(100000, sub () {});
+        assertEq(100000, sc.put(all, "/upload-b"));
+        checkClient(sc);
+    }
+
+    unansweredCloseTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        Queue in_callback();
+        Queue released();
+        int calls = 0;
+        CallbackOutputStream os(sub () {
+            if (++calls == 1) {
+                in_callback.push(True);
+                released.get(60s);
+            }
+        });
+        *hash<ExceptionInfo> get_ex;
+        Counter done(1);
+        background sub () {
+            on_exit done.dec();
+            try {
+                sc.get("/0-200000-a-noclose", os, 120s);
+            } catch (hash<ExceptionInfo> ex) {
+                get_ex = ex;
+            }
+        }();
+        on_exit {
+            released.push(True);
+            done.waitForZero();
+        }
+        assertTrue(in_callback.get(30s));
+        # the server never answers the close of the transfer's handle: the disconnect waits its own timeout, not
+        # the transfer's (120s), and raises nothing
+        date start = now_us();
+        sc.disconnect(2s);
+        date elapsed = now_us() - start;
+        assertTrue(elapsed < 60s, sprintf("the disconnect took %y", elapsed));
+        released.push(True);
+        done.waitForZero();
+        # the transfer reports its own error, not an error of the close made for the disconnect
+        assertEq("SFTPCLIENT-GET-ERROR", get_ex.err);
+        assertRegex("the session was closed while the output stream was written to", get_ex.desc);
+        checkClient(sc);
+    }
+
+    busyTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        list<string> errs = ();
+        int calls = 0;
+        CallbackOutputStream os(sub () {
+            if (++calls == 1) {
+                try {
+                    sc.listExchangeDirectory("/", "openssh-posix");
+                    errs += "no exception";
+                } catch (hash<ExceptionInfo> ex) {
+                    errs += ex.err;
+                }
+                try {
+                    sc.startPollGetFile("/10-10-c");
+                    errs += "no exception";
+                } catch (hash<ExceptionInfo> ex) {
+                    errs += ex.err;
+                }
+            }
+        });
+        assertEq(200000, sc.get("/0-200000-a", os));
+        assertEq(("SFTP-EXCHANGE-BUSY", "SFTP-EXCHANGE-BUSY"), errs);
+        assertEq(binary(content(200000, "a")), os.data, "the transfer goes on after the refusals");
+        checkClient(sc);
+    }
+}
+
+#! Returns the Python interpreter that runs the server's scripts
+string sub get_python() {
+    return trim(backquote("command -v python3"));
+}
