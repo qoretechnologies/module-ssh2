@@ -1,0 +1,357 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# test-platform: macos - SFTP over a loopback sshd started per connection by a relay, and local file writes and renames
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.2
+
+%try-module process
+%define NoProcess
+%endtry
+
+%requires Util
+%requires FsUtil
+%requires QUnit
+%requires SftpPoller
+
+%exec-class SftpPollerLocalDirTest
+
+#! A poller that keeps the events of its files
+class CollectSftpPoller inherits SftpPoller {
+    public {
+        list<hash<SftpPollerFileEventInfo>> events = ();
+    }
+
+    constructor(hash<auto> options) : SftpPoller(options) {
+    }
+
+    constructor(SFTPClient sftp, hash<auto> options) : SftpPoller(sftp, options) {
+    }
+
+    singleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+        events += fih;
+    }
+
+    postSingleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+    }
+
+    disconnectClient() {
+        sftp.disconnect();
+    }
+}
+
+#! The local_dir, atomic_transfer and tempfile_template options of SftpPoller without a commit profile
+/** The test's sshd is the one of SftpStatedSize.qtest (test/stated-size/): the name "<stated>-<actual>[-<byte>]"
+    of a file gives its size and content, and the server's state directory gives the files of its root directory.
+*/
+class SftpPollerLocalDirTest inherits QUnit::Test {
+    private {
+        #! the directory of the server's keys and configuration
+        TmpDir dir;
+
+%ifndef NoProcess
+        #! the relay that starts sshd for each connection
+        *Process relay;
+%endif
+
+        #! the URL of the server
+        string url;
+
+        #! the client's options
+        hash<auto> client_opts;
+
+        #! the state directory of the server: the root directory's listing and the files removed from it
+        string state;
+
+        #! the reason why the server cannot be started, if any
+        *string skip_reason;
+
+        #! the process-wide default known_hosts file, which the test restores
+        *string default_known_hosts;
+    }
+
+    constructor() : QUnit::Test("SftpPollerLocalDir", "1.0", \ARGV) {
+        dir = new TmpDir("sftp-poller-local-dir-");
+        # no client uses the user's known_hosts file: the test's server listens on a new port each time, and only
+        # its expected host key is checked
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile("");
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+        addTestCase("local_dir", \localDirTest());
+        addTestCase("atomic_transfer and tempfile_template", \atomicTransferTest());
+        addTestCase("a local directory that cannot be used", \badLocalDirTest());
+        addTestCase("a file whose name is not a plain file name is skipped", \plainNameTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+%ifdef NoProcess
+        skip_reason = "the process module is not available";
+%else
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen", "python3") {
+            if (system("command -v " + bin + " >/dev/null 2>&1")) {
+                skip_reason = sprintf("%s is not available", bin);
+                return;
+            }
+        }
+        string d = dir.path;
+        state = d + "/state";
+        mkdir(state);
+        # sshd does not run in the current directory: the paths it gets are absolute
+        string script_dir = normalize_dir(get_script_dir());
+        foreach string key in ("hk", "ck") {
+            if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s/%s", d, key))) {
+                throw "TEST-ERROR", "ssh-keygen failed";
+            }
+        }
+        copy_file(d + "/ck.pub", d + "/authorized_keys");
+        File f();
+        f.open2(d + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("HostKey %s/hk\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\nLogLevel ERROR\n"
+            "Subsystem sftp %s %s/stated-size/fake_sftp_server.py %s\n", d, d, get_python(), script_dir, state));
+        f.close();
+        string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
+            d + "/sshd_config"));
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = relay.readStdout(64, 30s);
+            if (!exists s) {
+                throw "TEST-ERROR", sprintf("the relay did not start: %s", relay.readStderr(4096, 0) ?? "");
+            }
+            line += s;
+        }
+        url = sprintf("sftp://%s@127.0.0.1:%d", getusername(), int(trim(line)));
+        client_opts = {
+            "keyfile": d + "/ck",
+            "expected_host_key": fp,
+            "use_agent": False,
+        };
+%endif
+    }
+
+    globalTearDown() {
+%ifndef NoProcess
+        if (relay) {
+            if (relay.running()) {
+                relay.terminate();
+            }
+            relay.wait();
+        }
+%endif
+    }
+
+    private SFTPClient getClient() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        SFTPClient sc(url);
+        sc.setKeys(client_opts.keyfile, client_opts.keyfile + ".pub");
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        return sc;
+    }
+
+    private static string content(int len, string byte = "x") {
+        return strmul(byte, len);
+    }
+
+    #! Returns the names of the files in a local directory
+    private static list<string> localFiles(string path) {
+        return sort(select (map basename($1), (glob(path + "/*") ?? ()) + (glob(path + "/.*") ?? ())), $1 != "." && $1 != "..");
+    }
+
+    #! Checks the events and the local files of a poll of the files "20-20-a" and "30-30-b"
+    private checkLocalFiles(CollectSftpPoller poller, string path, string label) {
+        assertEq(("20-20-a", "30-30-b"), (map $1.name, poller.events), label);
+        foreach hash<SftpPollerFileEventInfo> ev in (poller.events) {
+            assertEq(path + "/" + ev.name, ev.local_path, label);
+            assertFalse(ev.hasKey("data"), label + ": the data is not in the event");
+            assertEq(binary(content(ev.name == "20-20-a" ? 20 : 30, ev.name[6])),
+                ReadOnlyFile::readBinaryFile(ev.local_path), label);
+        }
+        assertEq(("20-20-a", "30-30-b"), getRemoved(), label);
+    }
+
+    localDirTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        TmpDir tmp("sftp-poller-local-dir-");
+        # both constructors
+        foreach string ctor in ("options", "client") {
+            string path = tmp.path + "/" + ctor;
+            mkdir(path);
+            setListing(("20-20-a", "30-30-b"));
+            hash<auto> opts = getPollerOptions() + {"local_dir": path};
+            CollectSftpPoller poller = ctor == "options"
+                ? new CollectSftpPoller(opts)
+                : new CollectSftpPoller(getClient(), opts);
+            on_exit poller.disconnectClient();
+            assertTrue(poller.runOnce(), ctor);
+            checkLocalFiles(poller, path, ctor);
+            assertEq(("20-20-a", "30-30-b"), localFiles(path), ctor);
+        }
+        # a local directory given without a value is none: the data is in the events
+        setListing(("20-20-a",));
+        CollectSftpPoller poller(getPollerOptions() + {"local_dir": NOTHING, "binary": True});
+        on_exit poller.disconnectClient();
+        assertTrue(poller.runOnce());
+        assertEq(binary(content(20, "a")), poller.events[0].data);
+        assertFalse(poller.events[0].hasKey("local_path"));
+    }
+
+    atomicTransferTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        TmpDir tmp("sftp-poller-atomic-");
+        # the default template and a template of the test's own: no temporary file is left
+        foreach *string template in ((NOTHING, "%s.inflight")) {
+            string path = tmp.path + "/" + (template ? "own" : "default");
+            mkdir(path);
+            setListing(("20-20-a", "30-30-b"));
+            hash<auto> opts = getPollerOptions() + {"local_dir": path, "atomic_transfer": True};
+            if (template) {
+                opts.tempfile_template = template;
+            }
+            CollectSftpPoller poller(opts);
+            on_exit poller.disconnectClient();
+            assertTrue(poller.runOnce(), path);
+            checkLocalFiles(poller, path, path);
+            assertEq(("20-20-a", "30-30-b"), localFiles(path), path);
+        }
+
+        # the temporary file has the template's name: a directory with that name stops the transfer of an atomic
+        # transfer only, and the file stays on the server
+        foreach bool atomic in ((True, False)) {
+            string path = tmp.path + "/blocked-" + (atomic ? "atomic" : "direct");
+            mkdir(path);
+            mkdir(path + "/20-20-a.inflight");
+            setListing(("20-20-a",));
+            CollectSftpPoller poller(getPollerOptions() + {"local_dir": path, "atomic_transfer": atomic,
+                "tempfile_template": "%s.inflight"});
+            on_exit poller.disconnectClient();
+            if (atomic) {
+                assertThrows("FILE-OPEN2-ERROR", "20-20-a\\.inflight", \poller.runOnce());
+                assertEq((), poller.events);
+                assertEq((), getRemoved());
+            } else {
+                assertTrue(poller.runOnce());
+                assertEq(binary(content(20, "a")), ReadOnlyFile::readBinaryFile(path + "/20-20-a"));
+                assertEq(("20-20-a",), getRemoved());
+            }
+        }
+    }
+
+    plainNameTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        TmpDir tmp("sftp-poller-plain-name-");
+        list<string> skipped = ("..", ".", "sub/20-20-c", "../20-20-d");
+        # both transfer ways
+        foreach bool atomic in ((False, True)) {
+            string label = atomic ? "temporary file" : "local file";
+            string path = tmp.path + "/" + (atomic ? "atomic" : "direct");
+            mkdir(path);
+            setListing(("20-20-a",) + skipped + ("30-30-b",));
+            CollectSftpPoller poller(getPollerOptions() + {"local_dir": path, "atomic_transfer": atomic});
+            on_exit poller.disconnectClient();
+            # the listing passes the names with a "/" on, so only the poll's own check skips them
+            list<string> listed = map $1.name, poller.getFiles();
+            assertTrue(inlist("sub/20-20-c", listed), label);
+            assertTrue(inlist("../20-20-d", listed), label);
+            assertTrue(poller.runOnce(), label);
+            # the two plain names arrive and are removed; the others get no event and stay on the server
+            checkLocalFiles(poller, path, label);
+            assertEq(("20-20-a", "30-30-b"), localFiles(path), label);
+            assertEq(("20-20-a", "30-30-b"), sort(getRemoved()), label);
+            # nothing is requested for a file that is skipped
+            assertEq((), (select getRequests(), $1 =~ /20-20-[cd]/), label);
+        }
+
+        # the name of the temporary file must be a plain file name too
+        string path = tmp.path + "/template";
+        mkdir(path);
+        setListing(("20-20-a",));
+        CollectSftpPoller poller(getPollerOptions() + {"local_dir": path, "atomic_transfer": True,
+            "tempfile_template": "../%s"});
+        on_exit poller.disconnectClient();
+        poller.runOnce();
+        assertEq((), poller.events);
+        assertEq((), getRemoved());
+        assertEq((), (select getRequests(), $1 =~ /20-20-a/));
+        assertEq((), localFiles(path));
+        assertFalse(is_file(tmp.path + "/20-20-a"), "nothing is written beside the directory");
+    }
+
+    badLocalDirTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        string missing = dir.path + "/no-such-dir";
+        assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "Invalid local directory",
+            sub () { new CollectSftpPoller(getPollerOptions() + {"local_dir": missing}); });
+        SFTPClient sc = getClient();
+        assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "Invalid local directory",
+            sub () { new CollectSftpPoller(sc, getPollerOptions() + {"local_dir": missing}); });
+        # a file is no directory
+        string file = dir.path + "/a-file";
+        File f();
+        f.open2(file, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.close();
+        assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "Invalid local directory",
+            sub () { new CollectSftpPoller(getPollerOptions() + {"local_dir": file}); });
+    }
+
+    #! Sets the root directory's listing of the server and clears its removed files
+    private setListing(list<string> names) {
+        File f();
+        f.open2(state + "/listing", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(names.join("\n") + "\n");
+        f.close();
+        unlink(state + "/removed");
+        unlink(state + "/requests");
+    }
+
+    #! Returns the paths that clients stated or opened on the server
+    private list<string> getRequests() {
+        if (!is_file(state + "/requests")) {
+            return ();
+        }
+        return select ReadOnlyFile::readTextFile(state + "/requests").split("\n"), $1.val();
+    }
+
+    #! Returns the files removed from the server's listing
+    private list<string> getRemoved() {
+        if (!is_file(state + "/removed")) {
+            return ();
+        }
+        return select ReadOnlyFile::readTextFile(state + "/removed").split("\n"), $1.val();
+    }
+
+    #! Returns the options of a poller of the test's server
+    private hash<auto> getPollerOptions() {
+        hash<UrlInfo> u = parse_url(url);
+        return {
+            "host": u.host,
+            "port": u.port,
+            "user": u.username,
+            "keyfile": client_opts.keyfile,
+            "expected_host_key": client_opts.expected_host_key,
+            "use_agent": False,
+            "delete_remote_file": True,
+        };
+    }
+}
+
+#! Returns the Python interpreter that runs the server's scripts
+string sub get_python() {
+    return trim(backquote("command -v python3"));
+}

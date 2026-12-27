@@ -227,6 +227,18 @@
           "source": "Keepalive interval in seconds; 0 disables keepalive; default: 60",
           "message": "Keepalive interval in seconds; 0 disables keepalive; default: 60"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "Maximum file size in memory"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "The limit in bytes of a file read into memory"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file",
+          "message": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bG9jYWxfZGly.display_name": {
           "source": "Local directory",
           "message": "Local directory"

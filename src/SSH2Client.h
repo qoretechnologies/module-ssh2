@@ -53,6 +53,17 @@
 // for maximum SSH2 performance, a 32K buffer is needed
 #define QSSH2_BUFSIZE 32768
 
+// the buffer of an SFTP read of a whole file: libssh2 asks for up to four times the buffer ahead, so the size sets
+// how much data is in flight on a link with a long round trip; sftp_read() returns the data that has arrived
+// (libssh2 1.11.1); a read of 0 bytes is the end of the file, as libssh2 1.11.1 takes a data packet without data
+// from the server for an error and does not return it as an empty read
+#ifndef QSSH2_SFTP_READ_BUFSIZE
+#define QSSH2_SFTP_READ_BUFSIZE (1024 * 1024)
+#endif
+
+// the number of SFTP reads of a file between two checks for a cancellation of the calling thread
+#define QSSH2_SFTP_CANCEL_CHECK_INTERVAL 4
+
 DLLLOCAL QoreClass *initSSH2ClientClass(QoreNamespace& ns);
 DLLLOCAL extern qore_classid_t CID_SSH2CLIENT;
 

@@ -37,6 +37,7 @@
 #include <time.h>
 #include <stdarg.h>
 
+#include <atomic>
 #include <string>
 
 DLLLOCAL QoreClass* initSFTPClientClass(QoreNamespace& ns);
@@ -115,6 +116,9 @@ public:
 };
 
 class SFTPClient : public SSH2Client {
+    //! the limit in bytes of a file read into memory; 0 means no limit
+    std::atomic<int64> max_response_body_size{0};
+
     friend class QSftpHelper;
     friend class SftpExchange;
     // Protected by m. A stream callback can disconnect the session reentrantly.
@@ -226,6 +230,36 @@ public:
     DLLLOCAL int sftpRename(const char* from, const char* to, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL int sftpUnlink(const char* file, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL int sftpChmod(const char* file, const int mode, int timeout_ms, ExceptionSink* xsink);
+
+    //! Sets the limit in bytes of a file read into memory; 0 means no limit
+    DLLLOCAL int setMaxResponseBodySize(int64 size, ExceptionSink* xsink) {
+        if (size < 0) {
+            xsink->raiseException("SFTPCLIENT-OPTION-ERROR", "the limit of a file read into memory must not be "
+                "negative; got " QLLD, size);
+            return -1;
+        }
+        max_response_body_size = size;
+        return 0;
+    }
+
+    //! Returns the limit in bytes of a file read into memory; 0 means no limit
+    DLLLOCAL int64 getMaxResponseBodySize() const {
+        return max_response_body_size;
+    }
+
+    //! Checks that \a more bytes after \a have bytes of a file read into memory stay within \a limit (0: no limit)
+    /** Raises \c SFTPCLIENT-RESPONSE-BODY-TOO-LARGE and returns -1 if they do not.  The size of a file that the server
+        states is not used: the memory for a file grows with the data received
+    */
+    DLLLOCAL static int checkMemoryRead(int64 limit, size_t have, size_t more, const char* meth, const char* fname,
+            ExceptionSink* xsink) {
+        if (limit > 0 && (more > (uint64_t)limit || have > (uint64_t)limit - more)) {
+            xsink->raiseException("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", "%s(): '%s' is longer than the limit of "
+                QLLD " bytes for a file read into memory (max_response_body_size)", meth, fname, limit);
+            return -1;
+        }
+        return 0;
+    }
 
     DLLLOCAL BinaryNode* sftpGetFile(const char* file, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL QoreStringNode* sftpGetTextFile(const char* file, int timeout_ms, const QoreEncoding *encoding, ExceptionSink* xsink);

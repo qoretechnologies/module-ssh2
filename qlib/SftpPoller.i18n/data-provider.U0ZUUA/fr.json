@@ -103,6 +103,18 @@
           "source": "A local directory that will be used to retrieve files",
           "message": "Un répertoire local qui sera utilisé pour récupérer les fichiers"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file",
+          "message": "La limite en octets d'un fichier que le scrutateur lit en mémoire ; `0` (valeur par défaut) signifie aucune limite ; les fichiers écrits dans un fichier local ou un flux n'ont pas de limite.  Un fichier au-delà de la limite est journalisé, ne reçoit aucun événement et reste sur le serveur, et la scrutation continue avec le fichier suivant"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "Taille maximale de fichier en mémoire"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "La limite en octets d'un fichier lu en mémoire"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWFzaw.desc": {
           "source": "The glob mask to use to match files to poll; will be treated as a regex if `regex` is `true`",
           "message": "Le masque glob à utiliser pour faire correspondre les fichiers à sonder ; sera traité comme une expression régulière si `regex` est `true`"

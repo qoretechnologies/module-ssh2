@@ -1,0 +1,441 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# test-platform: macos - SFTP over a loopback sshd started per connection by a relay, and libssh2's reads
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.2
+
+%try-module process
+%define NoProcess
+%endtry
+
+%requires Util
+%requires FsUtil
+%requires QUnit
+%requires ConnectionProvider
+%requires Ssh2Connections
+%requires SftpPoller
+
+%exec-class SftpStatedSizeTest
+
+#! A poller whose client can be read by the test
+class LimitSftpPoller inherits SftpPoller {
+    constructor(hash<auto> options) : SftpPoller(options) {
+    }
+
+    int getClientLimit() {
+        return sftp.getMaxResponseBodySize();
+    }
+
+    #! not called: the test does not start the poller
+    singleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+        throw "TEST-ERROR", "unexpected file event";
+    }
+
+    #! not called: the test does not start the poller
+    postSingleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+        throw "TEST-ERROR", "unexpected file event";
+    }
+}
+
+#! A poller that keeps the events of its files
+class CollectSftpPoller inherits SftpPoller {
+    public {
+        list<hash<SftpPollerFileEventInfo>> events = ();
+    }
+
+    constructor(hash<auto> options) : SftpPoller(options) {
+    }
+
+    singleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+        events += fih;
+    }
+
+    postSingleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+    }
+
+    disconnectClient() {
+        sftp.disconnect();
+    }
+
+    #! Writes the files to a local directory, as the \c local_dir and \c atomic_transfer options do
+    setLocalDir(string dir, bool atomic) {
+        local_dir = dir;
+        atomic_transfer = atomic;
+    }
+}
+
+#! The size that an SFTP server states for a file is information, not a promise
+/** The test's own sshd on 127.0.0.1 (started by test/stated-size/sshd_relay.py for each connection, with
+    test/stated-size/fake_sftp_server.py as its "sftp" subsystem) states a size of its own for each file: the name
+    "<stated>-<actual>[-<byte>]" gives the stated size ("none": no size at all) and the number of bytes that reading
+    the file gives.  The memory for a file grows with the data received, every download reads the file until its
+    end, and a limit holds for files read into memory only.
+*/
+class SftpStatedSizeTest inherits QUnit::Test {
+    private {
+        #! the directory of the server's keys and configuration
+        TmpDir dir;
+
+%ifndef NoProcess
+        #! the relay that starts sshd for each connection
+        *Process relay;
+%endif
+
+        #! the URL of the server
+        string url;
+
+        #! the client's options
+        hash<auto> client_opts;
+
+        #! the state directory of the server: the root directory's listing and the files removed from it
+        string state;
+
+        #! the reason why the server cannot be started, if any
+        *string skip_reason;
+
+        #! the process-wide default known_hosts file, which the test restores
+        *string default_known_hosts;
+    }
+
+    constructor() : QUnit::Test("SftpStatedSize", "1.0", \ARGV) {
+        dir = new TmpDir("sftp-stated-size-");
+        # no client uses the user's known_hosts file: the test's server listens on a new port each time, and only
+        # its expected host key is checked
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile("");
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+        addTestCase("binary files with wrong stated sizes", \binaryTest());
+        addTestCase("text files with wrong stated sizes", \textTest());
+        addTestCase("files and streams with wrong stated sizes", \streamTest());
+        addTestCase("a poll operation with wrong stated sizes", \pollTest());
+        addTestCase("the limit of a file read into memory", \limitTest());
+        addTestCase("the limit of a poll operation", \pollLimitTest());
+        addTestCase("the limit of a connection and of a poller", \connectionLimitTest());
+        addTestCase("a poll meets a file over the limit", \pollerEntryErrorTest());
+        addTestCase("a poll reads files whatever size their listing states", \pollerStatedSizeTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+%ifdef NoProcess
+        skip_reason = "the process module is not available";
+%else
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen", "python3") {
+            if (system("command -v " + bin + " >/dev/null 2>&1")) {
+                skip_reason = sprintf("%s is not available", bin);
+                return;
+            }
+        }
+        string d = dir.path;
+        state = d + "/state";
+        mkdir(state);
+        # sshd does not run in the current directory: the paths it gets are absolute
+        string script_dir = normalize_dir(get_script_dir());
+        foreach string key in ("hk", "ck") {
+            if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s/%s", d, key))) {
+                throw "TEST-ERROR", "ssh-keygen failed";
+            }
+        }
+        copy_file(d + "/ck.pub", d + "/authorized_keys");
+        File f();
+        f.open2(d + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("HostKey %s/hk\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\nLogLevel ERROR\n"
+            "Subsystem sftp %s %s/stated-size/fake_sftp_server.py %s\n", d, d, get_python(), script_dir, state));
+        f.close();
+        string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
+            d + "/sshd_config"));
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = relay.readStdout(64, 30s);
+            if (!exists s) {
+                throw "TEST-ERROR", sprintf("the relay did not start: %s", relay.readStderr(4096, 0) ?? "");
+            }
+            line += s;
+        }
+        url = sprintf("sftp://%s@127.0.0.1:%d", getusername(), int(trim(line)));
+        client_opts = {
+            "keyfile": d + "/ck",
+            "expected_host_key": fp,
+            "use_agent": False,
+        };
+%endif
+    }
+
+    globalTearDown() {
+%ifndef NoProcess
+        if (relay) {
+            if (relay.running()) {
+                relay.terminate();
+            }
+            relay.wait();
+        }
+%endif
+    }
+
+    private SFTPClient getClient() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        SFTPClient sc(url);
+        sc.setKeys(client_opts.keyfile, client_opts.keyfile + ".pub");
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        return sc;
+    }
+
+    private static string content(int len, string byte = "x") {
+        return strmul(byte, len);
+    }
+
+    binaryTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        # a size that no buffer can have, the largest size, a smaller and a larger one, none, and more than one read
+        assertEq(binary(content(10, "a")), sc.getFile("/18446744073709551615-10-a"));
+        assertEq(binary(content(10, "b")), sc.getFile("/4294967306-10-b"));
+        assertEq(binary(content(100)), sc.getFile("/5-100"), "a file longer than stated is read until its end");
+        assertEq(binary(content(5)), sc.getFile("/100-5"), "a file shorter than stated ends at its end");
+        assertEq(binary(content(50)), sc.getFile("/none-50"), "a file without a stated size is read");
+        assertEq(binary(content(70000)), sc.getFile("/0-70000"));
+        assertEq(binary(), sc.getFile("/1000-0"));
+        assertEq(binary(content(3000000)), sc.getFile("/0-3000000"), "a file of several reads of the buffer");
+    }
+
+    textTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        # stated sizes of 4 GiB and more, and the largest one
+        assertEq(content(10, "a"), sc.getTextFile("/4294967296-10-a"));
+        assertEq(content(10, "b"), sc.getTextFile("/4294967306-10-b"));
+        assertEq(content(10, "c"), sc.getTextFile("/18446744073709551615-10-c"));
+        assertEq(content(100), sc.getTextFile("/5-100"));
+        assertEq(content(5), sc.getTextFile("/100-5"));
+        assertEq(content(50), sc.getTextFile("/none-50"));
+        string s = sc.getTextFile("/0-70000", NOTHING, "ISO-8859-1");
+        assertEq(content(70000), s);
+        assertEq("ISO-8859-1", s.encoding());
+        assertEq("", sc.getTextFile("/1000-0"));
+    }
+
+    streamTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        foreach list<auto> row in (("/5-100", 100), ("/100-5", 5), ("/none-50", 50), ("/18446744073709551615-10", 10),
+                ("/0-70000", 70000)) {
+            string local = dir.path + "/local-" + $#;
+            assertEq(row[1], sc.retrieveFile(row[0], local), row[0] + ": retrieveFile()");
+            assertEq(content(row[1]), ReadOnlyFile::readTextFile(local), row[0] + ": the local file");
+            BinaryOutputStream out();
+            sc.get(row[0], out);
+            assertEq(binary(content(row[1])), out.getData(), row[0] + ": get()");
+        }
+    }
+
+    private static auto drive(AbstractPollOperation op) {
+        while (!op.goalReached()) {
+            *hash<SocketPollInfo> pi = op.continuePoll();
+            if (pi) {
+                Socket::poll((pi,), 60s);
+            }
+        }
+        return op.getOutput();
+    }
+
+    pollTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        foreach list<auto> row in (("/18446744073709551615-10", 10), ("/5-100", 100), ("/100-5", 5),
+                ("/none-50", 50), ("/0-70000", 70000)) {
+            assertEq(binary(content(row[1])), drive(sc.startPollGetFile(row[0])), row[0]);
+        }
+    }
+
+    limitTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        assertEq(0, sc.getMaxResponseBodySize(), "no limit by default");
+        assertThrows("SFTPCLIENT-OPTION-ERROR", \sc.setMaxResponseBodySize(), -1);
+        assertEq(0, sc.getMaxResponseBodySize());
+
+        sc.setMaxResponseBodySize(100);
+        assertEq(100, sc.getMaxResponseBodySize());
+        # the limit is the data received, whatever size is stated
+        assertEq(binary(content(100)), sc.getFile("/1-100"), "a file as long as the limit");
+        assertEq(binary(content(100)), sc.getFile("/18446744073709551615-100"));
+        assertThrows("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", "longer than the limit of 100 bytes", \sc.getFile(), "/1-101");
+        assertThrows("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", "longer than the limit", \sc.getFile(), "/none-70000");
+        assertEq(content(100), sc.getTextFile("/4294967296-100"));
+        assertThrows("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", "longer than the limit of 100 bytes", \sc.getTextFile(),
+            "/1-101");
+        # a file written to a local file or a stream has no limit
+        string local = dir.path + "/limit-local";
+        assertEq(70000, sc.retrieveFile("/1-70000", local));
+        BinaryOutputStream out();
+        sc.get("/1-70000", out);
+        assertEq(70000, out.getData().size());
+        # the client can be used again after a refused file
+        assertEq(binary(content(7)), sc.getFile("/7-7"));
+
+        sc.setMaxResponseBodySize(0);
+        assertEq(binary(content(70000)), sc.getFile("/1-70000"), "0 means no limit");
+    }
+
+    pollLimitTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.setMaxResponseBodySize(100);
+        assertEq(binary(content(100)), drive(sc.startPollGetFile("/18446744073709551615-100")));
+        assertThrows("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", "longer than the limit of 100 bytes", \drive(),
+            sc.startPollGetFile("/1-101"));
+        # the limit is the one when the operation is started
+        AbstractPollOperation op = sc.startPollGetFile("/1-150");
+        sc.setMaxResponseBodySize(0);
+        assertThrows("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", "longer than the limit of 100 bytes", \drive(), op);
+        assertEq(binary(content(150)), drive(sc.startPollGetFile("/1-150")));
+    }
+
+    connectionLimitTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        hash<auto> opts = client_opts + {"max_response_body_size": 100};
+        SftpConnection conn("stated-size", "test", url, {"monitor": False}, opts);
+        SFTPClient sc = conn.get(False);
+        sc.setProcessLogin(False);
+        on_exit sc.disconnect();
+        assertEq(100, sc.getMaxResponseBodySize());
+        assertEq(binary(content(100)), sc.getFile("/1-100"));
+        assertThrows("SFTPCLIENT-RESPONSE-BODY-TOO-LARGE", \sc.getFile(), "/1-101");
+
+        SftpConnection none("stated-size", "test", url, {"monitor": False}, client_opts);
+        assertEq(0, none.get(False).getMaxResponseBodySize(), "a connection without the option has no limit");
+
+        hash<auto> conn_info = SftpConnection::ConnectionScheme.options.max_response_body_size;
+        assertEq("int", conn_info.type);
+        assertFalse(conn_info.hasKey("default_value"), "a connection without the option leaves the data provider's");
+
+        # the option of the poller and of its data provider
+        assertTrue(inlist("max_response_body_size", SftpPoller::OptionalKeys));
+        hash<UrlInfo> u = parse_url(url);
+        hash<auto> poller_opts = {
+            "host": u.host,
+            "port": u.port,
+            "user": u.username,
+            "keyfile": client_opts.keyfile,
+            "expected_host_key": client_opts.expected_host_key,
+            "use_agent": False,
+            "max_response_body_size": 64,
+        };
+        LimitSftpPoller poller(poller_opts);
+        assertEq(64, poller.getClientLimit());
+        LimitSftpPoller unlimited(poller_opts - "max_response_body_size");
+        assertEq(0, unlimited.getClientLimit());
+    }
+
+    #! Sets the root directory's listing of the server and clears its removed files
+    private setListing(list<string> names) {
+        File f();
+        f.open2(state + "/listing", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(names.join("\n") + "\n");
+        f.close();
+        unlink(state + "/removed");
+    }
+
+    #! Returns the files removed from the server's listing
+    private list<string> getRemoved() {
+        if (!is_file(state + "/removed")) {
+            return ();
+        }
+        return select ReadOnlyFile::readTextFile(state + "/removed").split("\n"), $1.val();
+    }
+
+    #! Returns the options of a poller of the test's server
+    private hash<auto> getPollerOptions() {
+        hash<UrlInfo> u = parse_url(url);
+        return {
+            "host": u.host,
+            "port": u.port,
+            "user": u.username,
+            "keyfile": client_opts.keyfile,
+            "expected_host_key": client_opts.expected_host_key,
+            "use_agent": False,
+            "delete_remote_file": True,
+        };
+    }
+
+    pollerStatedSizeTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        # a size of 0, no size, a larger and a smaller size than the file has
+        list<string> names = ("0-50-d", "none-60-e", "100-70-f", "5-3000000-g");
+        hash<string, int> actual = {"0-50-d": 50, "none-60-e": 60, "100-70-f": 70, "5-3000000-g": 3000000};
+        TmpDir tmp("ssh2-stated-size-poll-");
+        # in memory, and written to a local file with and without a temporary file
+        foreach string way in ("memory", "local file", "temporary file") {
+            setListing(names);
+            CollectSftpPoller poller(getPollerOptions() + {"binary": True});
+            on_exit poller.disconnectClient();
+            string dir = tmp.path + "/" + replace(way, " ", "-");
+            if (way != "memory") {
+                mkdir(dir);
+                poller.setLocalDir(dir, way == "temporary file");
+            }
+            assertTrue(poller.runOnce(), way);
+            assertEq(names, (map $1.name, poller.events), way);
+            foreach hash<SftpPollerFileEventInfo> ev in (poller.events) {
+                binary expected = binary(content(actual{ev.name}, ev.name.split("-").last()));
+                if (way == "memory") {
+                    assertEq(expected, ev.data, way + ": " + ev.name);
+                } else {
+                    assertEq(dir + "/" + ev.name, ev.local_path, way + ": " + ev.name);
+                    assertEq(expected, ReadOnlyFile::readBinaryFile(ev.local_path), way + ": " + ev.name);
+                }
+            }
+            if (way != "memory") {
+                # no temporary file is left behind
+                assertEq(sort(names), sort(select (map basename($1), glob(dir + "/*") + glob(dir + "/.*")),
+                    $1 != "." && $1 != ".."), way);
+            }
+            assertEq(names, getRemoved(), way);
+        }
+    }
+
+    pollerEntryErrorTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        # binary, text in the default encoding, and text in a given encoding
+        foreach hash<auto> mode in ({"binary": True}, {"binary": False}, {"binary": False, "encoding": "ISO-8859-1"}) {
+            string label = sprintf("%y", mode);
+            setListing(("100-100-a", "101-101-b", "100-100-c"));
+            CollectSftpPoller poller(getPollerOptions() + mode + {"max_response_body_size": 100});
+            on_exit poller.disconnectClient();
+            assertTrue(poller.runOnce(), label);
+            # the file over the limit gets no event and stays on the server; the others are delivered and removed
+            assertEq(("100-100-a", "100-100-c"), (map $1.name, poller.events), label);
+            foreach hash<SftpPollerFileEventInfo> ev in (poller.events) {
+                string byte = ev.name[8];
+                if (mode.binary) {
+                    assertEq(binary(content(100, byte)), ev.data, label);
+                } else {
+                    assertEq(content(100, byte), ev.data, label);
+                    assertEq(mode.encoding ?? get_default_encoding(), ev.data.encoding(), label);
+                }
+            }
+            assertEq(("100-100-a", "100-100-c"), getRemoved(), label);
+        }
+    }
+}
+
+#! Returns the Python interpreter that runs the server's scripts
+string sub get_python() {
+    return trim(backquote("command -v python3"));
+}

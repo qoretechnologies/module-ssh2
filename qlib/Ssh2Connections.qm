@@ -112,6 +112,8 @@ module Ssh2Connections {
 /** @page ssh2connectionsreleasenotes Ssh2Connections Release Notes
 
     @section ssh2connections_v2_1 Ssh2Connections v2.1
+    - added the \c max_response_body_size option of @ref Ssh2Connections::SftpConnection "SftpConnection", a limit
+      for files read into memory, which also holds for its \c "sftppoller" data provider
     - added @ref Ssh2Connections::AbstractSsh2Connection::setProcessLogin() "setProcessLogin()" to the connection
       classes, which allows or refuses the login of the user running the process for one connection, also for its
       \c "sftppoller" data provider
@@ -618,7 +620,18 @@ public class SftpConnection inherits AbstractSsh2Connection {
             "short_desc": "A connection to a server with SFTP",
             "desc": "A connection to a server with SFTP",
             "cls": Class::forName("SftpConnection"),
-            "options": Ssh2ClientConnection::ConnectionScheme.options,
+            "options": Ssh2ClientConnection::ConnectionScheme.options + {
+                "max_response_body_size": <ConnectionOptionInfo>{
+                    "display_name": "Maximum file size in memory",
+                    "short_desc": "The limit in bytes of a file read into memory",
+                    "type": "int",
+                    "desc": "The limit in bytes of a file that the client reads into memory (`getFile()`, "
+                        "`getTextFile()` and the files that the `sftppoller` data provider reads into memory); "
+                        "`0` or no value (the default) means no limit, and with no value the data provider takes "
+                        "its own option.  A file written to a local file or to a stream has no limit.  The memory "
+                        "for a file grows with the data received; the size that the server states is not used",
+                },
+            },
             "schemes": {
                 "sftp": True,
             },
@@ -772,6 +785,10 @@ public class SftpConnection inherits AbstractSsh2Connection {
         hash<auto> dp_opts = {
             "keepalive_interval": self.opts.keepalive_interval,
         } + getSubtypeOptions(subtype_info{subtype}, constructor_options - SubtypeTargetOptions) + target;
+        # the connection's limit of a file read into memory, if it has one, holds for the data provider too
+        if (exists self.opts.max_response_body_size) {
+            dp_opts.max_response_body_size = self.opts.max_response_body_size;
+        }
         # the connection's client takes the key file with environment variables substituted, as the poller does
         # with the known_hosts file; the poller takes the key file as it is given
         if (dp_opts.keyfile) {
@@ -781,9 +798,12 @@ public class SftpConnection inherits AbstractSsh2Connection {
             # the data provider has no option for it: it gets a client of the connection, which has the same target,
             # login and checks
             SFTPClient client = cast<SFTPClient>(getImpl(False));
-            # the only option of a client that the caller can choose
+            # the options of a client that the caller can choose (a limit of the connection holds, see above)
             if (exists dp_opts.keepalive_interval) {
                 client.setKeepalive(dp_opts.keepalive_interval);
+            }
+            if (exists dp_opts.max_response_body_size) {
+                client.setMaxResponseBodySize(dp_opts.max_response_body_size);
             }
             return create_object(conf."class", client, dp_opts);
         }
@@ -944,6 +964,9 @@ public class SftpConnection inherits AbstractSsh2Connection {
         }
         if (exists target.opts.keepalive_interval) {
             sc.setKeepalive(target.opts.keepalive_interval);
+        }
+        if (exists target.opts.max_response_body_size) {
+            sc.setMaxResponseBodySize(target.opts.max_response_body_size);
         }
         if (connect) {
             sc.connect();

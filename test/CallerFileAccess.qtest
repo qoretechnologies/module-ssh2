@@ -208,15 +208,18 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
                     string desc = sprintf("%s %s %y %s", obj, opt, val, mode);
                     assertEq("PERMISSION-DENIED", getProgram("nofs", mode).callFunction("create", obj, opts),
                         "nofs " + desc);
-                    # a poller does not open its local directory when it is created, but only when it transfers a file,
-                    # where the sandbox's file-system policy applies; the sandbox refuses the connection first
+                    # a poller checks its local directory when it is created, before it connects, and the sandbox's
+                    # file-system policy applies to the check
                     assertRegex(opt == "local_dir"
-                        ? "^NETWORK-ACCESS-DENIED$"
+                        ? "^FILESYSTEM-ACCESS-DENIED$"
                         : "^(PERMISSION|FILESYSTEM-ACCESS)-DENIED$",
                         getProgram("sandbox", mode).callFunction("create", obj, opts), "sandbox " + desc);
                     # an unrestricted creator: the path is used (a poller connects when it is created)
                     string rv = getProgram("unrestricted", mode).callFunction("create", obj, opts);
-                    if (path == keyfile || opt != "keyfile") {
+                    if (opt == "local_dir" && path == system_file) {
+                        # a local directory that cannot be written to is refused before the poller connects
+                        assertEq("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", rv, "unrestricted " + desc);
+                    } else if (path == keyfile || opt != "keyfile") {
                         if (obj =~ /^poller/) {
                             assertRegex("^SOCKET-CONNECT-ERROR$", rv, "unrestricted " + desc);
                         } else {

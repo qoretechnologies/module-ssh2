@@ -103,6 +103,18 @@
           "source": "A local directory that will be used to retrieve files",
           "message": "將用於擷取檔案的本機目錄"
         },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the poller reads into memory; `0` (the default) means no limit; files written to a local file or a stream have no limit.  A file over the limit is logged, gets no event and stays on the server, and the poll goes on with the next file",
+          "message": "輪詢器讀入記憶體的檔案上限（位元組）；`0`（預設值）表示沒有上限；寫入本機檔案或串流的檔案沒有上限。超過上限的檔案會記錄在日誌中，不會產生事件並保留在伺服器上，輪詢則繼續處理下一個檔案"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "記憶體中的最大檔案大小"
+        },
+        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "讀入記憶體的檔案上限（位元組）"
+        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.bWFzaw.desc": {
           "source": "The glob mask to use to match files to poll; will be treated as a regex if `regex` is `true`",
           "message": "用於匹配要輪詢之檔案的 glob 遮罩；如果 `regex` 為 `true`，則會被視為常規表示式"

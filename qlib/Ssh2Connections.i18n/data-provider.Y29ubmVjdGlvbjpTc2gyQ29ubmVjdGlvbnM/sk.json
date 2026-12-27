@@ -11,6 +11,18 @@
           "source": "SFTP Connection",
           "message": "Spojenie SFTP"
         },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.desc": {
+          "source": "The limit in bytes of a file that the client reads into memory (`getFile()`, `getTextFile()` and the files that the `sftppoller` data provider reads into memory); `0` or no value (the default) means no limit, and with no value the data provider takes its own option.  A file written to a local file or to a stream has no limit.  The memory for a file grows with the data received; the size that the server states is not used",
+          "message": "Limit v bajtoch pre súbor, ktorý klient načítava do pamäte (`getFile()`, `getTextFile()` a súbory, ktoré dátový poskytovateľ `sftppoller` načítava do pamäte); `0` alebo žiadna hodnota (predvolené) znamená bez limitu, a bez hodnoty použije dátový poskytovateľ vlastnú voľbu.  Súbor zapisovaný do miestneho súboru alebo do streamu limit nemá.  Pamäť pre súbor rastie s prijatými dátami; veľkosť, ktorú uvádza server, sa nepoužíva"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.display_name": {
+          "source": "Maximum file size in memory",
+          "message": "Maximálna veľkosť súboru v pamäti"
+        },
+        "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.option.bWF4X3Jlc3BvbnNlX2JvZHlfc2l6ZQ.short_desc": {
+          "source": "The limit in bytes of a file read into memory",
+          "message": "Limit v bajtoch pre súbor načítaný do pamäte"
+        },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U2Z0cENvbm5lY3Rpb24.short_desc": {
           "source": "A connection to a server with SFTP",
           "message": "Spojenie so serverom s podporou SFTP"
