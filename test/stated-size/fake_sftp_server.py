@@ -12,7 +12,8 @@ answered with SSH_FX_NO_SUCH_FILE.
 The optional argument is a state directory shared by all connections: the names in its file "listing" (one per
 line) are the entries of the root directory, and a removed file is appended to its file "removed" and is no longer
 listed or found.  A listed name that names no file is listed as a regular file without a size.  Every path that a
-client stats or opens is appended to its file "requests".
+client stats or opens is appended to its file "requests".  The bytes of a listed name are sent as they are in
+the file, also when they are not valid UTF-8.
 
 A file opened for writing whose name starts with "upload-" takes any data and keeps none of it.
 """
@@ -66,7 +67,7 @@ def state_names(name):
     if not state:
         return []
     try:
-        with open(os.path.join(state, name)) as f:
+        with open(os.path.join(state, name), encoding="utf-8", errors="surrogateescape") as f:
             return [line.strip() for line in f if line.strip()]
     except FileNotFoundError:
         return []
@@ -168,8 +169,9 @@ while True:
             dirs[h] = []
             payload = struct.pack(">II", rid, len(entries))
             for n in entries:
-                s = spec(n.encode())
-                payload += string(n.encode()) + string(("-rw-r--r-- 1 u g 0 Jan 1 00:00 " + n).encode())
+                raw = n.encode("utf-8", "surrogateescape")
+                s = spec(raw)
+                payload += string(raw) + string(b"-rw-r--r-- 1 u g 0 Jan 1 00:00 " + raw)
                 payload += attrs(s) if s else struct.pack(">II", ATTR_PERMISSIONS, 0o100644)
             send(FXP_NAME, payload)
     elif ptype == FXP_REMOVE:
