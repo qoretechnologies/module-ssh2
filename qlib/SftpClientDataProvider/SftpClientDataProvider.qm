@@ -243,6 +243,8 @@ module SftpClientDataProvider {
     - Added publish-verified and acquire-verified actions with typed commit receipts.
     - the publish-verified action accepts the \c no-replace collision policy with the \c openssh-posix profile
       (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
+    - the list provider accepts \c max_entries, the most entries that the directory may have
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
     - added host-key verification constructor options: \c known_hosts, \c host_key_policy,
       \c verify_host_key, \c use_agent, and \c keepalive_interval
     - corrected the source-owned provider presentation catalog so it contains the SFTP client actions without

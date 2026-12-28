@@ -212,7 +212,17 @@ int SFTPClient::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
     return rc;
 }
 
-QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, ExceptionSink* xsink) {
+// raises an exception and returns -1 if a directory has more entries than the caller allows; 0 means no limit
+static int checkListSize(int64 entries, int64 max_entries, const std::string& path, ExceptionSink* xsink) {
+    if (!max_entries || entries <= max_entries) {
+        return 0;
+    }
+    xsink->raiseException("SFTPCLIENT-LIST-LIMIT", "directory '%s' has more than the %lld entries allowed",
+        path.c_str(), static_cast<long long>(max_entries));
+    return -1;
+}
+
+QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, int64 max_entries, ExceptionSink* xsink) {
     AutoLocker al(m);
 
     // try to make an implicit connection
@@ -255,6 +265,7 @@ QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, ExceptionSi
 
     char buff[PATH_MAX];
     LIBSSH2_SFTP_ATTRIBUTES attrs;
+    int64 entries = 0;
 
     while (true) {
         int rc;
@@ -266,6 +277,9 @@ QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, ExceptionSi
             break;
         if (rc < 0) {
             qh.err("error reading directory '%s'", pstr.c_str());
+            return nullptr;
+        }
+        if (checkListSize(++entries, max_entries, pstr, xsink)) {
             return nullptr;
         }
         if (attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) {
@@ -294,17 +308,18 @@ QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, ExceptionSi
     return ret.release();
 }
 
-QoreListNode* SFTPClient::sftpListFull(const char* path, int timeout_ms, ExceptionSink* xsink) {
+QoreListNode* SFTPClient::sftpListFull(const char* path, int timeout_ms, int64 max_entries, ExceptionSink* xsink) {
     AutoLocker al(m);
 
     // try to make an implicit connection
     if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
         return nullptr;
 
-    return sftpListFullUnlocked(path, timeout_ms, xsink);
+    return sftpListFullUnlocked(path, timeout_ms, max_entries, xsink);
 }
 
-QoreListNode* SFTPClient::sftpListFullUnlocked(const char* path, int timeout_ms, ExceptionSink* xsink) {
+QoreListNode* SFTPClient::sftpListFullUnlocked(const char* path, int timeout_ms, int64 max_entries,
+        ExceptionSink* xsink) {
     std::string pstr;
     if (!path) // there is no path given so we use the sftpPath
         pstr = sftppath;
@@ -339,6 +354,7 @@ QoreListNode* SFTPClient::sftpListFullUnlocked(const char* path, int timeout_ms,
 
     char buff[PATH_MAX];
     LIBSSH2_SFTP_ATTRIBUTES attrs;
+    int64 entries = 0;
 
     while (true) {
         if (qore_check_cancel(xsink, "SFTP list directory")) {
@@ -353,6 +369,9 @@ QoreListNode* SFTPClient::sftpListFullUnlocked(const char* path, int timeout_ms,
             break;
         if (rc < 0) {
             qh.err("error reading directory '%s'", pstr.c_str());
+            return nullptr;
+        }
+        if (checkListSize(++entries, max_entries, pstr, xsink)) {
             return nullptr;
         }
 

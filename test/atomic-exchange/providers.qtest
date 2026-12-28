@@ -61,6 +61,7 @@ class ProviderTest inherits QUnit::Test {
         addTestCase("strict polling emits only verified committed versions", \poller());
         addTestCase("strict discovery verifies the endpoint before listing", \discovery());
         addTestCase("strict observer refusal retries the verified member", \retry());
+        addTestCase("the list provider refuses a directory with too many entries", \listLimit());
         set_return_value(main());
     }
     private SFTPClient client() {
@@ -70,6 +71,21 @@ class ProviderTest inherits QUnit::Test {
         c.setKeys(root + "/client");
         c.setUseAgent(False);
         return c;
+    }
+    private listLimit() {
+        string dir = root + "/provider-list";
+        SFTPClient c = client();
+        c.mkdir(dir);
+        c.putFile("a", dir + "/a");
+        AbstractDataProvider dp = new SftpClientDataProvider(c).getChildProviderEx("list");
+        # with "." and ".."
+        assertEq(3, dp.doRequest({"path": dir}).size());
+        assertEq(3, dp.doRequest({"path": dir, "max_entries": 3}).size());
+        assertThrows("SFTPCLIENT-LIST-LIMIT", \dp.doRequest(), {"path": dir, "max_entries": 2});
+        assertThrows("SFTPCLIENT-LIST-ARG", \dp.doRequest(), {"path": dir, "max_entries": 0});
+        hash<string, AbstractDataField> fields = dp.getRequestType().getFields();
+        assertEq(("path", "max_entries"), keys fields);
+        assertFalse(fields.max_entries.isMandatory());
     }
     private discovery() {
         hash<auto> opts = {"path": root + "/stage", "local_dir": root + "/local",

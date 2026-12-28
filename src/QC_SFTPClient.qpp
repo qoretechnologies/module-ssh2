@@ -48,6 +48,17 @@ static QoreHashNode* attr2hash(const LIBSSH2_SFTP_ATTRIBUTES& attr, ExceptionSin
     return ret.release();
 }
 
+// checks the limit of a directory listing, which is 0 also if there is no such argument; returns -1 with an exception if
+// the argument is not valid
+static int checkListLimit(const QoreListNode* args, size_t pos, int64 limit, ExceptionSink* xsink) {
+    if (limit < 1 && !get_param_value(args, pos).isNothing()) {
+        xsink->raiseException("SFTPCLIENT-LIST-ARG", "max_entries must be at least 1; got %lld",
+            static_cast<long long>(limit));
+        return -1;
+    }
+    return 0;
+}
+
 //! Agreement for one version of a file exchanged with a qualified partner endpoint.
 /** @since ssh2 2.1
 */
@@ -322,6 +333,9 @@ hash<SftpConnectionInfo> SFTPClient::info() [flags=CONSTANT] {
 
     @param path The pathname of the directory to list; if no path is given, then information about the current directory is returned
     @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param max_entries the most entries that the directory may have, at least 1; every entry that the server sends counts,
+    also \c "." and \c ".." if it sends them; if there are more, an exception is raised and nothing is returned; if no
+    value is given, there is no limit
 
     @return a hash with the following keys containing and sorted lists of directory, file, or symbolic link names, respectively:
     - \c path: the path used
@@ -330,13 +344,18 @@ hash<SftpConnectionInfo> SFTPClient::info() [flags=CONSTANT] {
     - \c links: sorted list of symbolic links in the directory
 
     @throw SFTPCLIENT-LIST-ERROR failed to list directory
+    @throw SFTPCLIENT-LIST-LIMIT the directory has more than \a max_entries entries
+    @throw SFTPCLIENT-LIST-ARG \a max_entries is less than 1
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SSH2 protocol response; server returned an error message
 
     @see SFTPClient::listFull()
 */
-hash<SftpDirInfo> SFTPClient::list(*string path, timeout timeout = 60s) [flags=RET_VALUE_ONLY,NAMED_ARGS] {
-    return myself->sftpList(path ? path->c_str() : nullptr, (int)timeout, xsink);
+hash<SftpDirInfo> SFTPClient::list(*string path, timeout timeout = 60s, *int max_entries) [flags=RET_VALUE_ONLY,NAMED_ARGS] {
+    if (checkListLimit(args, 2, max_entries, xsink)) {
+        return QoreValue();
+    }
+    return myself->sftpList(path ? path->c_str() : nullptr, (int)timeout, max_entries, xsink);
 }
 
 //! Returns a list of directory information with detailed information for files, links, and directories; throws an exception if any errors occur
@@ -347,6 +366,9 @@ hash<SftpDirInfo> SFTPClient::list(*string path, timeout timeout = 60s) [flags=R
 
     @param path The pathname of the directory to list; if no path is given, then information about the current directory is returned
     @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param max_entries the most entries that the directory may have, at least 1; every entry that the server sends counts,
+    also \c "." and \c ".." if it sends them; if there are more, an exception is raised and nothing is returned; if no
+    value is given, there is no limit
 
     @return a list of hashes; each hash has the following keys:
     - \c name: the name of the file, link, or directory
@@ -360,6 +382,8 @@ hash<SftpDirInfo> SFTPClient::list(*string path, timeout timeout = 60s) [flags=R
     - \c perm: a string giving UNIX-style permissions for the file (ex: "-rwxr-xr-x")
 
     @throw SFTPCLIENT-LIST-ERROR failed to list directory
+    @throw SFTPCLIENT-LIST-LIMIT the directory has more than \a max_entries entries
+    @throw SFTPCLIENT-LIST-ARG \a max_entries is less than 1
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SSH2 protocol response; server returned an error message
 
@@ -367,8 +391,11 @@ hash<SftpDirInfo> SFTPClient::list(*string path, timeout timeout = 60s) [flags=R
 
     @since ssh2 0.9.8.1
 */
-list<hash<SftpFileInfo>> SFTPClient::listFull(*string path, timeout timeout = 60s) [flags=RET_VALUE_ONLY,NAMED_ARGS] {
-    return myself->sftpListFull(path ? path->c_str() : nullptr, (int)timeout, xsink);
+list<hash<SftpFileInfo>> SFTPClient::listFull(*string path, timeout timeout = 60s, *int max_entries) [flags=RET_VALUE_ONLY,NAMED_ARGS] {
+    if (checkListLimit(args, 2, max_entries, xsink)) {
+        return QoreValue();
+    }
+    return myself->sftpListFull(path ? path->c_str() : nullptr, (int)timeout, max_entries, xsink);
 }
 
 //! Sets a host key pin, which every connection of the client must match in addition to all other host key checks
@@ -425,17 +452,25 @@ nothing SFTPClient::setHostKeyPin(*string host_key_sha256) [flags=NAMED_ARGS] {
     @param profile endpoint profile from SftpExchangeSpec
     @param host_key_sha256 optional lowercase hex host key pin, required for the hosted profile
     @param timeout positive network timeout
+    @param max_entries the most entries that the directory may have, at least 1; every entry that the server sends counts,
+    also \c "." and \c ".." if it sends them; if there are more, an exception is raised and nothing is returned; if no
+    value is given, there is no limit
     @return directory metadata supplied by the qualified endpoint
     @throw SFTP-EXCHANGE-ARG invalid path, pin or timeout
     @throw SFTP-EXCHANGE-UNSUPPORTED unsupported profile or mismatched endpoint
+    @throw SFTPCLIENT-LIST-LIMIT the directory has more than \a max_entries entries
+    @throw SFTPCLIENT-LIST-ARG \a max_entries is less than 1
     @throw SSH2-ERROR the connection or directory read failed
     @note Use acquireVerified() to verify a candidate before emitting a readiness event.
     @par Example
     @code{.py} auto entries = client.listExchangeDirectory("/inbound", "hosted-immutable", pin); @endcode
     @since ssh2 2.1
 */
-list<hash<SftpFileInfo>> SFTPClient::listExchangeDirectory(string path, string profile, *string host_key_sha256, timeout timeout = 60s) [flags=RET_VALUE_ONLY,NAMED_ARGS] {
-    return myself->listExchangeDirectory(path, profile, host_key_sha256, timeout, xsink);
+list<hash<SftpFileInfo>> SFTPClient::listExchangeDirectory(string path, string profile, *string host_key_sha256, timeout timeout = 60s, *int max_entries) [flags=RET_VALUE_ONLY,NAMED_ARGS] {
+    if (checkListLimit(args, 4, max_entries, xsink)) {
+        return QoreValue();
+    }
+    return myself->listExchangeDirectory(path, profile, host_key_sha256, timeout, max_entries, xsink);
 }
 
 //! Returns a hash of information about a file or \c NOTHING if the file cannot be found

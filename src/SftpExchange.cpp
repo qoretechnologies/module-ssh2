@@ -116,7 +116,7 @@ SFTPClient::ExchangePeerStatus SFTPClient::prepareExchangeUnlocked(const std::st
 }
 
 QoreListNode* SFTPClient::listExchangeDirectory(const QoreStringNode* path, const QoreStringNode* profile,
-        const QoreStringNode* pin, int64 timeout, ExceptionSink* xsink) {
+        const QoreStringNode* pin, int64 timeout, int64 max_entries, ExceptionSink* xsink) {
     std::string dir(path->c_str(), path->size());
     std::string agreement(profile->c_str(), profile->size());
     std::string fingerprint;
@@ -131,7 +131,7 @@ QoreListNode* SFTPClient::listExchangeDirectory(const QoreStringNode* path, cons
             != ExchangePeerStatus::Ready) {
         return nullptr;
     }
-    return sftpListFullUnlocked(dir.c_str(), static_cast<int>(timeout), xsink);
+    return sftpListFullUnlocked(dir.c_str(), static_cast<int>(timeout), max_entries, xsink);
 }
 
 class SftpExchange {

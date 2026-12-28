@@ -51,6 +51,7 @@ class ExchangeTest inherits QUnit::Test {
         addTestCase("no-replace with OpenSSH", \noReplace());
         addTestCase("no-replace with OpenSSH: two publishers", \noReplaceRace());
         addTestCase("no-replace with OpenSSH: failed and lost renames", \noReplaceFailures());
+        addTestCase("a limit of directory entries", \listLimit());
         set_return_value(main());
     }
     private SFTPClient client() {
@@ -398,5 +399,50 @@ class ExchangeTest inherits QUnit::Test {
             assertEq(!i[1], is_file(r.staging_path), i[0]);
         }
         fault("");
+    }
+
+    private listLimit() {
+        fault("");
+        string dir = root + "/entries";
+        mkdir(dir);
+        map write(dir + "/" + $1, $1), ("a", "b", "c");
+        mkdir(dir + "/d");
+        symlink("a", dir + "/e");
+        SFTPClient c = client();
+        # OpenSSH sends "." and ".." as well
+        hash<string, code> calls = {
+            "list": int sub (*int max) {
+                hash<SftpDirInfo> h = c.list(dir, NOTHING, max);
+                return h.files.size() + h.directories.size() + h.links.size();
+            },
+            "listFull": int sub (*int max) {
+                return c.listFull(dir, NOTHING, max).size();
+            },
+            "listExchangeDirectory": int sub (*int max) {
+                return c.listExchangeDirectory(dir, "openssh-posix", NOTHING, NOTHING, max).size();
+            },
+        };
+        foreach hash<auto> i in (calls.pairIterator()) {
+            code call = i.value;
+            assertEq((7, 7, 7), (call(), call(7), call(8)), i.key);
+            foreach int max in (6, 1) {
+                assertThrows("SFTPCLIENT-LIST-LIMIT", sprintf("%d entries", max), call, max, i.key);
+            }
+            foreach int max in (0, -1) {
+                assertThrows("SFTPCLIENT-LIST-ARG", "at least 1", call, max, i.key);
+            }
+            # the client can be used afterwards
+            assertEq(7, call(7), i.key);
+        }
+        # more entries than one answer of the server has
+        string many = root + "/many";
+        mkdir(many);
+        map write(many + "/file-" + $1, ""), xrange(500);
+        Dir files();
+        files.chdir(many);
+        assertEq(500, files.listFiles().size());
+        assertEq(502, c.listFull(many, NOTHING, 502).size());
+        assertThrows("SFTPCLIENT-LIST-LIMIT", "501 entries", \c.listFull(), (many, NOTHING, 501));
+        assertEq(500, c.list(many, NOTHING, 502).files.size());
     }
 }

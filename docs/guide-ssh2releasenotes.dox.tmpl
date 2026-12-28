@@ -14,6 +14,11 @@
       policy with the \c openssh-posix profile: it fails with \c SFTP-EXCHANGE-EXISTS if the committed path exists, and
       the file there stays as it is; see @ref ssh2verifiedexchange
       (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
+    - @ref Qore::SSH2::SFTPClient::list() "SFTPClient::list()",
+      @ref Qore::SSH2::SFTPClient::listFull() "SFTPClient::listFull()" and
+      @ref Qore::SSH2::SFTPClient::listExchangeDirectory() "SFTPClient::listExchangeDirectory()" have a new optional
+      argument \a max_entries: a directory with more entries raises \c SFTPCLIENT-LIST-LIMIT and nothing is returned
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
     - Added @ref Qore::SSH2::SFTPClient::setHostKeyPin() "SFTPClient::setHostKeyPin()", a host key check in addition to
       all others; @ref SftpPoller::SftpPoller "SftpPoller" 1.11 checks its \c host_key_sha256 option with it at every
       connection, also without \c commit_profile, and refuses a value that is not a SHA-256 digest in lowercase hex

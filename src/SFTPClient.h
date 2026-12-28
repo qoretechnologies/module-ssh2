@@ -176,7 +176,8 @@ protected:
     enum class ExchangePeerStatus { Ready, Unsupported, Failed };
     DLLLOCAL ExchangePeerStatus prepareExchangeUnlocked(const std::string& profile, const std::string& pin,
         int timeout, std::string& fingerprint, ExceptionSink& err);
-    DLLLOCAL QoreListNode* sftpListFullUnlocked(const char* path, int timeout_ms, ExceptionSink* xsink);
+    DLLLOCAL QoreListNode* sftpListFullUnlocked(const char* path, int timeout_ms, int64 max_entries,
+        ExceptionSink* xsink);
     DLLLOCAL QoreStringNode* sftpPathUnlocked();
     DLLLOCAL int sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink,
         const std::function<bool()>& check_peer = {}, bool require_known = false);
@@ -230,7 +231,7 @@ public:
     //DLLLOCAL QoreStringNode* sftpPath(ExceptionSink* xsink);
     DLLLOCAL QoreStringNode* sftpPath();
     DLLLOCAL QoreStringNode* sftpChdir(const char* nwd, int timeout_ms, ExceptionSink* xsink);
-    DLLLOCAL QoreHashNode* sftpList(const char* path, int timeout_ms, ExceptionSink* xsink);
+    DLLLOCAL QoreHashNode* sftpList(const char* path, int timeout_ms, int64 max_entries, ExceptionSink* xsink);
     //! Reserves the client for a non-blocking poll operation
     /** A poll operation drives the session from the caller's thread between waits, so no other
         operation may use the client while one is in progress.
@@ -258,8 +259,8 @@ public:
     }
 
     DLLLOCAL QoreListNode* listExchangeDirectory(const QoreStringNode* path, const QoreStringNode* profile,
-        const QoreStringNode* pin, int64 timeout, ExceptionSink* xsink);
-    DLLLOCAL QoreListNode* sftpListFull(const char* path, int timeout_ms, ExceptionSink* xsink);
+        const QoreStringNode* pin, int64 timeout, int64 max_entries, ExceptionSink* xsink);
+    DLLLOCAL QoreListNode* sftpListFull(const char* path, int timeout_ms, int64 max_entries, ExceptionSink* xsink);
     DLLLOCAL int sftpMkdir(const char* dir, const int mode, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL int sftpRmdir(const char* dir, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL int sftpRename(const char* from, const char* to, int timeout_ms, ExceptionSink* xsink);
