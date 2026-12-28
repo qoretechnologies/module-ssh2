@@ -193,6 +193,7 @@ poller.waitStop();
       and a local directory that does not exist or cannot be written to is refused by both constructors; a file
       is written to \c local_dir only if its name, and that of its temporary file, is a plain file name: any other
       file is skipped, gets no event and stays on the server
+      (<a href="https://github.com/qoretechnologies/module-ssh2/issues/132">issue 132</a>)
     - @ref SftpPoller::SftpPollerDataProvider "SftpPollerDataProvider" and
       @ref SftpPoller::SftpDelayedPollerDataProvider "SftpDelayedPollerDataProvider" can be created with an
       @ref Qore::SSH2::SFTPClient "SFTPClient" object
