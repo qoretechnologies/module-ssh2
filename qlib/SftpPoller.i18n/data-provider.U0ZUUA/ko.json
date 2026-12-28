@@ -68,8 +68,8 @@
           "message": "원자적 파일 전송 메커니즘 사용"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
-          "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
-          "message": "고정된 SSH 호스트 키의 소문자 16진수 지문. 호스팅 프로필에서 필수"
+          "source": "The SHA-256 digest of the server's SSH host key as 64 lowercase hexadecimal digits. Every connection must match it, in addition to its own host key checks. It is required for the hosted profile.",
+          "message": "서버 SSH 호스트 키의 SHA-256 다이제스트로, 소문자 16진수 64자리입니다. 모든 연결은 자체 호스트 키 검사에 더해 이 값과도 일치해야 합니다. 호스팅 프로필에서는 필수입니다."
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.display_name": {
           "source": "Host key SHA-256",

@@ -368,6 +368,55 @@ list<hash<SftpFileInfo>> SFTPClient::listFull(*string path, timeout timeout = 60
     return myself->sftpListFull(path ? path->c_str() : nullptr, (int)timeout, xsink);
 }
 
+//! Sets a host key pin, which every connection of the client must match in addition to all other host key checks
+/** @par Example:
+    @code{.py}
+SFTPClient sc("sftp://user@host");
+sc.setHostKeyPin("2e58b8e2c0693e7239667dc498abc4aa54614257dd7433e366d42d5e7a2c483d");
+sc.connect();
+    @endcode
+
+    The server's key is compared with the pin at every connection, also when the client connects again by itself, before
+    the known_hosts file or the host key store is read or written, and before any credentials are sent.
+
+    The pin is the form of the \c host_key_sha256 member of @ref Qore::SSH2::SftpExchangeSpec "SftpExchangeSpec".  It
+    differs from the expected host key (@ref Qore::SSH2::SSH2Base::setExpectedHostKey()
+    "SSH2Base::setExpectedHostKey()") in that it only adds a check: a key that matches the pin but is not known is
+    still handled according to the @ref Qore::SSH2::Ssh2HostKeyPolicy "host key policy".  If both are set, the key must
+    match both.
+
+    If the client is connected, the key of the connection is compared at once.
+
+    @param host_key_sha256 the SHA-256 digest of the server's host key as 64 lowercase hexadecimal digits;
+    @ref nothing "NOTHING" clears the pin
+
+    @throw SFTP-EXCHANGE-UNSUPPORTED the client is connected, and the key of the server does not match (the pin is not
+    set then); also raised by a connection to a server whose key does not match
+    @throw SSH2-HOSTKEY-FINGERPRINT-ERROR the value is not a SHA-256 digest in lowercase hexadecimal digits
+    @throw SSH2-CONNECTED the pin cannot be cleared when the client is connected, and it cannot be set while the client
+    connects or a poll operation uses it
+    @throw MISSING-FEATURE-ERROR the module was built with a libssh2 that cannot compute SHA256 host key fingerprints
+
+    @see getHostKeyPin()
+
+    @since ssh2 2.2
+*/
+nothing SFTPClient::setHostKeyPin(*string host_key_sha256) [flags=NAMED_ARGS] {
+    myself->setHostKeyPin(host_key_sha256, xsink);
+}
+
+//! Returns the host key pin
+/** @par Example:
+    @code{.py} *string pin = sc.getHostKeyPin(); @endcode
+
+    @return the pin set with @ref setHostKeyPin(), or @ref nothing "NOTHING" if none is set
+
+    @since ssh2 2.2
+*/
+*string SFTPClient::getHostKeyPin() [flags=CONSTANT] {
+    return myself->getHostKeyPin();
+}
+
 //! Lists candidate files under the same authenticated endpoint agreement used for verified acquisition.
 /** @param path absolute committed directory, or \c /inbound for the hosted profile
     @param profile endpoint profile from SftpExchangeSpec

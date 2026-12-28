@@ -87,6 +87,11 @@ class ProviderTest inherits QUnit::Test {
         assertFalse(c.info().connected);
         assertFalse(is_file(trust));
         opts.host_key_sha256 = ENV.EXCHANGE_PIN;
+        # the client keeps the pin of the first poller, so a poller with another one refuses it
+        assertThrows("SFTP-EXCHANGE-UNSUPPORTED", sub() { new ReceiptPoller(c, opts); });
+        c = client();
+        c.setKnownHostsFile(trust);
+        c.setHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUse);
         p = new ReceiptPoller(c, opts);
         assertFalse(p.runOnce());
         assertTrue(c.info().connected);

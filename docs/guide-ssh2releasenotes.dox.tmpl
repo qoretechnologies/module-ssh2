@@ -5,6 +5,10 @@
     @tableofcontents
 
     @section ssh2v220 ssh2 Module Version 2.2.0
+    - Added @ref Qore::SSH2::SFTPClient::setHostKeyPin() "SFTPClient::setHostKeyPin()", a host key check in addition to
+      all others; @ref SftpPoller::SftpPoller "SftpPoller" 1.11 checks its \c host_key_sha256 option with it at every
+      connection, also without \c commit_profile, and refuses a value that is not a SHA-256 digest in lowercase hex
+      (<a href="https://github.com/qoretechnologies/qore/issues/10391">qore issue 10391</a>).
     - The \c "sftp-file-event" action ("SFTP file received") in @ref sftppollerintro "SftpPoller" 1.10 no longer
       offers the connection-owned options listed in @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions"
       (\c url, \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key, \c use_agent and

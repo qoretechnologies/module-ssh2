@@ -228,6 +228,10 @@ private:
     // blob, empty if no key is expected, and the required key type, empty if any type is accepted; protected by m.
     std::string expected_host_key_sha256;
     std::string expected_host_key_type;
+    // The host key pin of an SFTPClient (qore#10391): the SHA256 digest of the server's host key blob in lowercase hex,
+    // empty if none is set; a check in addition to all others, which does not make an unknown key acceptable as the
+    // expected host key does; protected by m.
+    std::string host_key_pin;
     // The SHA256 fingerprint ("SHA256:<base64>") and type of the host key of the current or last connection, set
     // when its host key check passed and cleared when a connection attempt starts; protected by m.
     std::string presented_host_key_fingerprint;
@@ -469,6 +473,16 @@ protected:
         @return 0 if the key is the expected one, -1 if an exception was raised (the caller closes the connection)
     */
     DLLLOCAL int checkExpectedHostKeyUnlocked(const std::string& digest, const char* type_name,
+        ExceptionSink* xsink) const;
+
+    //! checks the server's host key against a host key pin; called with the lock held
+    /** @param pin the pin: the SHA256 digest in lowercase hex
+        @param digest the raw SHA256 digest of the server's host key, empty if it could not be computed
+        @param type_name the type of the server's host key, for the error
+
+        @return 0 if the key matches, -1 if it does not or cannot be checked (an exception was raised)
+    */
+    DLLLOCAL int checkHostKeyPinUnlocked(const std::string& pin, const std::string& digest, const char* type_name,
         ExceptionSink* xsink) const;
 
     //! raises SSH2-HOSTKEY-MISMATCH with a Ssh2HostKeyMismatchInfo hash describing the presented key
@@ -742,6 +756,10 @@ public:
     DLLLOCAL int setExpectedHostKey(const QoreString* expected, ExceptionSink* xsink);
     //! returns the expected host key in the form accepted by setExpectedHostKey(), or nullptr if none is set
     DLLLOCAL QoreStringNode* getExpectedHostKey() const;
+    //! sets or clears (\a pin = nullptr) the host key pin; returns 0 for OK, -1 if an exception was raised
+    DLLLOCAL int setHostKeyPin(const QoreString* pin, ExceptionSink* xsink);
+    //! returns the host key pin, or nullptr if none is set
+    DLLLOCAL QoreStringNode* getHostKeyPin() const;
     //! returns a Ssh2HostKeyFingerprintInfo hash for the host key of the current or last connection, or nullptr
     DLLLOCAL QoreHashNode* getHostKeyInfo(ExceptionSink* xsink) const;
     //! returns the SHA256 fingerprint of the host key of the current or last connection, or nullptr
