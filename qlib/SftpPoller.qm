@@ -171,6 +171,9 @@ poller.waitStop();
       match it, in addition to the connection's own host key checks (see @ref Qore::SSH2::SFTPClient::setHostKeyPin()
       "SFTPClient::setHostKeyPin()"); a value that is not 64 lowercase hexadecimal digits is refused by the constructors
       (<a href="https://github.com/qoretechnologies/qore/issues/10391">qore issue 10391</a>)
+    - a poller that gets a new client, for example because its connection was updated, also takes the client's password,
+      host and port as its own, which a subclass can read; it kept the old ones (the password only if the new client has
+      one)
 
     @section sftppollerv1_10 Version 1.10
     - the \c "sftp-file-event" action ("SFTP file received") no longer offers the connection-owned options listed in
@@ -1018,13 +1021,17 @@ public class SftpPoller {
 
         self.url = url;
 
+        host = info.ssh2host;
+        port = info.ssh2port;
         if (info.ssh2user.val()) {
             user = info.ssh2user;
         } else {
             remove user;
         }
-        if ((*string pass = sftp.getPassword()).val()) {
-            pass = info.password;
+        # the client's information does not include the password
+        *string client_pass = sftp.getPassword();
+        if (client_pass.val()) {
+            pass = client_pass;
         } else {
             remove pass;
         }

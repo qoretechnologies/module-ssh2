@@ -47,6 +47,16 @@ class PinSftpPoller inherits SftpPoller {
     *string getPin() {
         return sftp.getHostKeyPin();
     }
+
+    #! Returns what the poller knows of the login of its client
+    hash<auto> getLogin() {
+        return {"host": host, "port": port, "user": user, "pass": pass, "keyfile": keyfile};
+    }
+
+    #! Does what the polling thread does with a client given to updateOptions()
+    takeClient() {
+        setup(remove new_sftp);
+    }
 }
 
 #! SFTPClient::setHostKeyPin() and the host_key_sha256 option of SftpPoller (qore#10391)
@@ -101,6 +111,7 @@ class SftpHostKeyPinTest inherits QUnit::Test {
         addTestCase("a poller that connects again", \pollerReconnectTest());
         addTestCase("a poller's new client", \pollerNewClientTest());
         addTestCase("a malformed host_key_sha256 option", \malformedOptionTest());
+        addTestCase("the login of a poller's new client", \pollerNewLoginTest());
         set_return_value(main());
     }
 
@@ -458,6 +469,34 @@ class SftpHostKeyPinTest inherits QUnit::Test {
         # the poller keeps its connection
         poller.runOnce();
         assertEq(1, poller.events.size());
+    }
+
+    # the poller connects with the new client, so it uses the new login; what it knows of the login must follow
+    pollerNewLoginTest() {
+        checkServer();
+        setListing("20-20-a");
+        hash<auto> opts = getOptions();
+        PinSftpPoller poller(getClient(), opts + {"host": "localhost", "port": 1, "user": "nobody", "pass": "first"});
+        on_exit poller.disconnectClient();
+        assertEq({"host": "localhost", "port": 1, "user": "nobody", "pass": "first", "keyfile": opts.keyfile},
+            poller.getLogin());
+        hash<auto> login = opts{"host", "port", "user", "keyfile"};
+
+        SFTPClient sc = getClient();
+        sc.setPassword("second");
+        poller.updateOptions(sc);
+        assertEq(login + {"pass": "second"}, poller.getLogin());
+        # the poller takes the client when it polls
+        poller.takeClient();
+        poller.runOnce();
+        assertEq(1, poller.events.size());
+
+        # a client without a password: the one before is not kept
+        poller.updateOptions(getClient());
+        assertEq(login + {"pass": NOTHING}, poller.getLogin());
+        poller.takeClient();
+        poller.runOnce();
+        assertEq(2, poller.events.size());
     }
 
     malformedOptionTest() {
