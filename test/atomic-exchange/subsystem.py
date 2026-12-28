@@ -113,6 +113,11 @@ def serve(server):
             reply = status(request, 4 if os.path.lexists(target) else int(fault[9:]))
         elif hardlink(request) and fault in ("link-error", "link-error-drop") and not request.endswith(b".link"):
             reply = status(request, 4)
+        elif operation == 1 and fault in ("hold-close", "hold-close-tell"):
+            # from now on the server gets nothing more: the client has the version, but no answer to its next request
+            reply = forward(server, request)
+            (root / "relay-hold").write_bytes(b"tell" if fault.endswith("tell") else b"hold")
+            (root / "relay-held").read_bytes()
         elif operation == 13 and fault == "kill-remove":
             # the whole connection breaks when the client removes the stage
             kill_connection()

@@ -155,10 +155,19 @@ public:
     ~SftpHardLink() {
         // an error of the close does not change the result of the requests
         ExceptionSink close_err;
-        while (channel && client.ssh_session && libssh2_channel_free(channel) == LIBSSH2_ERROR_EAGAIN) {
-            wait(close_err);
-        }
+        close(close_err);
         close_err.clear();
+    }
+
+    // Closes the channel and waits for the server's answer. Returns false with an exception if the wait failed; the
+    // client is disconnected then. The client can be disconnected before as well: that has freed the channel.
+    bool close(ExceptionSink& xsink) {
+        bool ok = true;
+        while (ok && channel && client.ssh_session && libssh2_channel_free(channel) == LIBSSH2_ERROR_EAGAIN) {
+            ok = wait(xsink);
+        }
+        channel = nullptr;
+        return ok;
     }
 
     SftpHardLink(const SftpHardLink&) = delete;
@@ -622,7 +631,7 @@ private:
             } else {
                 outcome = "unsupported";
                 err.raiseException("SFTP-EXCHANGE-NO-LINKS", "the server cannot protect an existing file from being "
-                    "replaced: its file system has no hard links (SFTP %u)", probe_status);
+                    "replaced: it refuses hard links in the staging directory too (SFTP %u)", probe_status);
                 return true;
             }
         }
@@ -639,6 +648,10 @@ private:
                 if (link.unsupported()) {
                     outcome = "unsupported";
                 }
+                return;
+            }
+            // nothing is written yet, and without a connection nothing can be
+            if (!link.close(err)) {
                 return;
             }
         }

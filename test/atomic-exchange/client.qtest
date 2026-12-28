@@ -52,6 +52,7 @@ class ExchangeTest inherits QUnit::Test {
         addTestCase("no-replace with OpenSSH: a server without hard links", \noHardLinks());
         addTestCase("no-replace with OpenSSH: two publishers", \noReplaceRace());
         addTestCase("no-replace with OpenSSH: failed and lost requests", \noReplaceFailures());
+        addTestCase("no-replace with OpenSSH: no answer to the end of a channel", \noReplaceClose());
         addTestCase("a limit of directory entries", \listLimit());
         set_return_value(main());
     }
@@ -497,6 +498,43 @@ class ExchangeTest inherits QUnit::Test {
         # two channels each, together more than the server allows at the same time (10)
         map assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), newSpec("again-" + $1, 1)).outcome,
             "again " + $1), xrange(0, 6);
+    }
+
+    # the first channel, which only asks for the extension, is closed before the upload; the server does not answer that
+    private noReplaceClose() {
+        # {fault, time limit, error}
+        foreach list<auto> i in (("hold-close", 5s, "SFTPCLIENT-TIMEOUT"),
+                ("hold-close-tell", 60s, "THREAD-CANCELLED")) {
+            fault("");
+            SFTPClient c = client(ENV.EXCHANGE_RELAY_URI);
+            c.connect();
+            fault(i[0]);
+            hash<SftpExchangeSpec> s = newSpec(i[0], 1);
+            Counter done(1);
+            hash<SftpExchangeReceipt> r;
+            bool read;
+            int tid = background sub() {
+                on_exit done.dec();
+                r = c.publishVerified(new GeneratedInput(1, nothing sub() {
+                    read = True;
+                }), s, i[1]);
+            }();
+            if (i[2] == "THREAD-CANCELLED") {
+                # the client waits for the answer
+                FileInputStream ready(root + "/gate-ready");
+                assertEq(<01>, ready.read(1));
+                assertTrue(cancel_thread(tid, "cancel verified publication"));
+            }
+            done.waitForZero();
+            assertEq(("failed", i[2]), (r.outcome, r.error), sprintf("%s: %y", i[0], r));
+            assertNothing(read, i[0]);
+            assertNothing(hlstat(s.remote_path), i[0]);
+            assertNothing(hlstat(r.staging_path), i[0]);
+
+            # the same client can connect again
+            fault("");
+            assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), s).outcome, i[0]);
+        }
     }
 
     private listLimit() {

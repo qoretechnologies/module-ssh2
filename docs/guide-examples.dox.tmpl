@@ -73,9 +73,11 @@ binary data = op.getOutput();@endcode
       <tt>SFTP-EXCHANGE-NO-LINKS</tt> before anything is written. If the filesystem has no hard links, that is known only
       after the upload; the outcome and the error are the same, the committed name is not created and the stage is removed.
       To tell this from other errors, a second link, named like the stage with <tt>.link</tt> at the end, is created in
-      the staging directory and removed. If the connection ends when the stage is to be removed, the outcome is
-      <tt>confirmed</tt> and the staged name can remain. The policy applies to the files that this client publishes; the
-      server lets others replace them later, so acquisition from this profile always needs the producer digest.
+      the staging directory and removed; it can remain if the connection ends in between. If the connection ends when the
+      stage is to be removed, the outcome is <tt>confirmed</tt> and the staged name can remain. It is then the same file as
+      the committed one and no copy: delete it, but do not write to it or truncate it. The policy applies to the files that
+      this client publishes; the server lets others replace them later, so acquisition from this profile always needs the
+      producer digest.
     - <tt>hosted-immutable</tt> supports <tt>no-replace</tt> on a dedicated module-ssh listener serving
       <tt>SftpServerDataProvider::StagedSftpExchange</tt>. Configure the listener's SSH identification
       <tt>banner</tt> as <tt>QoreStagedSFTP_1</tt> only for accounts bound to that backend. Verify its host key
