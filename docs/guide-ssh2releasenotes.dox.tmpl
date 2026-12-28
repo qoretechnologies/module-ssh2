@@ -4,6 +4,11 @@
 
     @tableofcontents
 
+    @section ssh2v221 ssh2 Module Version 2.2.1
+    - The @ref ssh2connectionsintro "Ssh2Connections" module no longer loads the SftpPollerUtil module, which creates
+      data types when it is loaded: the sequence of data provider type IDs can be set after it has been loaded
+      (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>).
+
     @section ssh2v220 ssh2 Module Version 2.2.0
     - Added @ref Qore::SSH2::SFTPClient::setHostKeyPin() "SFTPClient::setHostKeyPin()", a host key check in addition to
       all others; @ref SftpPoller::SftpPoller "SftpPoller" 1.11 checks its \c host_key_sha256 option with it at every
@@ -12,7 +17,7 @@
     - The \c "sftp-file-event" action ("SFTP file received") in @ref sftppollerintro "SftpPoller" 1.10 no longer
       offers the connection-owned options listed in @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions"
       (\c url, \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key, \c use_agent and
-      \c expected_host_key), sharing the list with @ref Ssh2Connections::SftpConnection "SftpConnection"; all other
+      \c expected_host_key), which @ref Ssh2Connections::SftpConnection "SftpConnection" sets; all other
       poller constructor options remain offered (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>).
     - The memory for a file that @ref Qore::SSH2::SFTPClient::getFile() "SFTPClient::getFile()",
       @ref Qore::SSH2::SFTPClient::getTextFile() "SFTPClient::getTextFile()" and

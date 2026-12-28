@@ -1,0 +1,37 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+# only the module under test: the poller modules create data types when they are loaded
+%requires Ssh2Connections
+
+%requires DataProvider
+%requires QUnit
+
+%exec-class ModuleLoadTypeIdsTest
+
+#! No data provider type ID is assigned when the Ssh2Connections module is loaded (qore issue 10390)
+/** An application sets the start of the process-wide sequence of the type IDs after it has loaded its connection
+    modules; this is refused with TYPE-ID-ERROR as soon as an ID has been assigned.
+*/
+class ModuleLoadTypeIdsTest inherits QUnit::Test {
+    constructor() : QUnit::Test("ModuleLoadTypeIds", "1.0", \ARGV) {
+        addTestCase("the sequence of the type IDs can be set after loading the module", \sequenceTest());
+        set_return_value(main());
+    }
+
+    sequenceTest() {
+        # not loaded by Ssh2Connections, which takes the poller's modules only when a data provider is created
+        assertFalse(exists get_module_hash().SftpPollerUtil, "SftpPollerUtil is not loaded");
+        assertNothing(DataProviderTypeEntry::setEpheremalIdStart(-1));
+        # the check sees IDs: the type below takes some, and then the sequence is refused
+        load_module("SftpPollerUtil");
+        DataProvider::getType("qore/sftp/event");
+        assertThrows("TYPE-ID-ERROR", \DataProviderTypeEntry::setEpheremalIdStart(), -1);
+    }
+}
