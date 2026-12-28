@@ -33,7 +33,7 @@
 %requires DataProvider
 
 module SftpPollerUtil {
-    version = "1.6";
+    version = "1.7";
     desc = "SftpPollerUtil module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -62,6 +62,10 @@ module SftpPollerUtil {
 
 /** @page sftppollerutilreleasenotes SftpPollerUtil Release Notes
 
+    @section sftppollerutilv1_7 Version 1.7
+    - exported @ref SftpPoller::SubtypeTargetOptions "SubtypeTargetOptions", the list of SFTP poller constructor
+      options owned by an SFTP connection (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>)
+
     @section sftppollerutilv1_6 Version 1.6
     - added an optional \a data_type parameter to @ref SftpPoller::SftpPollerFileEventInfoDataType::constructor()
       and exported @ref SftpPoller::SftpPollerBinaryFileEventInfoDataType and
@@ -85,6 +89,15 @@ module SftpPollerUtil {
 
 #! main SftpPoller namespace
 public namespace SftpPoller {
+#! Data provider options owned by an SFTP connection (server, directory, login, key and host key checks)
+/** These options are supplied by the SFTP connection and are not offered on the \c "sftp-file-event" action; an SFTP
+    connection refuses different values for them when creating the \c "sftppoller" data provider.
+
+    @since SftpPollerUtil 1.7
+*/
+public const SubtypeTargetOptions = ("url", "keyfile", "known_hosts", "host_key_policy", "verify_host_key",
+    "use_agent", "expected_host_key");
+
 #! Single file event data description
 public class SftpPollerFileEventInfoDataType inherits HashDataType {
     public {

@@ -29,9 +29,10 @@
 
 %requires(reexport) ssh2 >= 2.2
 %requires(reexport) ConnectionProvider >= 1.4
+%requires SftpPollerUtil >= 1.7
 
 module Ssh2Connections {
-    version = "2.1";
+    version = "2.2";
     desc = "user module for providing SSH2 connections";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -110,6 +111,12 @@ module Ssh2Connections {
 */
 
 /** @page ssh2connectionsreleasenotes Ssh2Connections Release Notes
+
+    @section ssh2connections_v2_2 Ssh2Connections v2.2
+    - @ref Ssh2Connections::SftpConnection "SftpConnection" now shares
+      @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions" with the \c "sftp-file-event" action
+      so the connection and the action use the same list of connection-owned options
+      (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>)
 
     @section ssh2connections_v2_1 Ssh2Connections v2.1
     - added the \c max_response_body_size option of @ref Ssh2Connections::SftpConnection "SftpConnection", a limit
@@ -650,10 +657,10 @@ public class SftpConnection inherits AbstractSsh2Connection {
 
     private {
         #! The data provider subtype options that name the connection's server, directory, login, key and host key checks
-        /** The connection's values for them always win (module-ssh2 issue 133)
+        /** The connection's values for them always win (module-ssh2 issue 133); shared with the \c "sftp-file-event"
+            action via @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions" (qore issue 10390)
         */
-        const SubtypeTargetOptions = ("url", "keyfile", "known_hosts", "host_key_policy", "verify_host_key",
-            "use_agent", "expected_host_key");
+        const SubtypeTargetOptions = SftpPoller::SubtypeTargetOptions;
 
         #! The default SSH port
         const DefaultPort = 22;

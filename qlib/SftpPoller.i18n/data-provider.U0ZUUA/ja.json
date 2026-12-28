@@ -67,18 +67,6 @@
           "source": "Use an atomic file transfer mechanism",
           "message": "アトミックファイル転送メカニズムを使用する"
         },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.desc": {
-          "source": "A path to an SSH private key file in PEM format to use for key-based authentication",
-          "message": "鍵ベース認証に使用するPEM形式のSSH秘密鍵ファイルへのパス"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.display_name": {
-          "source": "SSH private key",
-          "message": "SSH秘密鍵"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.short_desc": {
-          "source": "A path to an SSH private key file in PEM format",
-          "message": "PEM形式のSSH秘密鍵ファイルへのパス"
-        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
           "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
           "message": "固定した SSH ホスト鍵の小文字の 16 進指紋。ホスト型プロファイルでは必須"
@@ -286,102 +274,6 @@
         "app.U0ZUUA.short_desc": {
           "source": "Generic SFTP server for exchanging files with SFTP",
           "message": "SFTPでファイルを交換するための汎用SFTPサーバー"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.display_name": {
-          "source": "Known hosts file",
-          "message": "Known Hosts ファイル"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.short_desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification",
-          "message": "ホスト鍵検証用のOpenSSH known_hostsファイルへのパス"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
-          "message": "ホスト鍵検証用のOpenSSH known_hostsファイルへのパス；パスの先頭に環境変数を'$'で接頭辞付けることができる；空文字列に設定された場合、known_hostsファイルは設定されない；設定されていない場合、ssh2モジュールのデフォルトが適用される（通常はローカルユーザーの ~/.ssh/known_hosts ファイル、ただし埋め込みアプリケーションがモジュールのデフォルトを変更または無効化している場合を除く）"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.display_name": {
-          "source": "Host key policy",
-          "message": "ホスト鍵ポリシー"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.short_desc": {
-          "source": "Policy for unknown host keys",
-          "message": "未知のホスト鍵に対するポリシー"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.desc": {
-          "source": "Policy for unknown host keys when host-key verification is enabled: `reject` rejects unknown keys, `tofu` persists first-use keys to the configured known_hosts file, and `tofu-session` trusts unknown keys for the current connection only if no known_hosts file is configured",
-          "message": "ホスト鍵検証が有効な場合の未知のホスト鍵に対するポリシー: `reject` は未知の鍵を拒否し、`tofu` は初回使用時の鍵を設定された known_hosts ファイルに保存し、`tofu-session` は known_hosts ファイルが設定されていない場合に限り、現在の接続でのみ未知の鍵を信頼する"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.display_name": {
-          "source": "Reject",
-          "message": "拒否"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.short_desc": {
-          "source": "Reject unknown host keys",
-          "message": "未知のホストキーを拒否"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.desc": {
-          "source": "Reject unknown host keys",
-          "message": "未知のホストキーを拒否"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.display_name": {
-          "source": "Trust on first use",
-          "message": "初めて接続時に信頼"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.short_desc": {
-          "source": "Trust unknown host keys on first use and persist them",
-          "message": "初めて接続する際の未知のホストキーを信頼し、保存"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.desc": {
-          "source": "Trust unknown host keys on first use and persist them to the configured known_hosts file",
-          "message": "初めて接続する際の未知のホストキーを信頼し、設定されたknown_hostsファイルに保存"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.display_name": {
-          "source": "Session trust on first use",
-          "message": "セッションの初回使用時の信頼"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.short_desc": {
-          "source": "Trust unknown host keys for the current connection only when needed",
-          "message": "必要に応じて、現在の接続でのみ未知のホスト鍵を信頼する"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.desc": {
-          "source": "Trust unknown host keys for the current connection only if no known_hosts file is configured",
-          "message": "known_hostsファイルが設定されていない場合、現在の接続のみで未知のホストキーを信頼"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.display_name": {
-          "source": "Verify host key",
-          "message": "ホスト鍵の検証"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.short_desc": {
-          "source": "Enable host key verification against the known_hosts file",
-          "message": "known_hosts ファイルに対するホスト鍵の検証を有効化"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.desc": {
-          "source": "Enable host key verification against the known_hosts file",
-          "message": "known_hosts ファイルに対するホスト鍵の検証を有効化"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
-          "source": "Expected host key",
-          "message": "想定ホスト鍵"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
-          "source": "The SHA256 fingerprint of the server's host key",
-          "message": "サーバーのホスト鍵の SHA256 フィンガープリント"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
-          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
-          "message": "サーバーの想定ホスト鍵: `ssh-keygen -l` が表示する OpenSSH の SHA256 フィンガープリント（`SHA256:` とパディングなしの base64 のダイジェスト）で、先頭に鍵の種類と空白を付けることもできます（例: `ssh-ed25519 SHA256:...`）。設定すると、ホスト鍵の検証が有効かどうかにかかわらず、このホスト鍵だけが受け入れられます。ホストについて記録されていない鍵は、どのホスト鍵ポリシーでも記録されずにその接続に限り受け入れられます。空の値では想定ホスト鍵は設定されません"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.display_name": {
-          "source": "Use SSH agent",
-          "message": "SSHエージェントを使用する"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.short_desc": {
-          "source": "Enable SSH agent authentication",
-          "message": "SSHエージェント認証を有効にする"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.desc": {
-          "source": "Enable SSH agent authentication; when enabled, the client will attempt to authenticate using keys from the running SSH agent before other methods",
-          "message": "SSHエージェント認証を有効にする；有効にすると、クライアントは他の方法よりも先に実行中のSSHエージェントから鍵を使用して認証を試みる"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2VlcGFsaXZlX2ludGVydmFs.display_name": {
           "source": "Keepalive interval",

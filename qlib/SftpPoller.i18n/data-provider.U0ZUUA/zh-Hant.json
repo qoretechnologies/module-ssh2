@@ -67,18 +67,6 @@
           "source": "Use an atomic file transfer mechanism",
           "message": "使用不可分割檔案傳輸機制"
         },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.desc": {
-          "source": "A path to an SSH private key file in PEM format to use for key-based authentication",
-          "message": "用於金鑰驗證的 PEM 格式 SSH 私鑰檔案路徑"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.display_name": {
-          "source": "SSH private key",
-          "message": "SSH 私鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.short_desc": {
-          "source": "A path to an SSH private key file in PEM format",
-          "message": "PEM 格式的 SSH 私鑰檔案路徑"
-        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
           "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
           "message": "釘選的 SSH 主機金鑰指紋，以小寫十六進位表示，託管設定檔必填"
@@ -286,102 +274,6 @@
         "app.U0ZUUA.short_desc": {
           "source": "Generic SFTP server for exchanging files with SFTP",
           "message": "用於使用 SFTP 交換檔案的通用 SFTP 伺服器"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.display_name": {
-          "source": "Known hosts file",
-          "message": "已知主機檔案"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.short_desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification",
-          "message": "用於主機金鑰驗證的 OpenSSH known_hosts 檔案路徑"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
-          "message": "用於主機金鑰驗證的 OpenSSH known_hosts 檔案路徑；路徑中可使用 '$' 前綴環境變數；若設定為空字串，則不配置 known_hosts 檔案；若未設定，則使用 ssh2 模組的預設值（通常為本機使用者的 ~/.ssh/known_hosts 檔案，除非嵌入式應用程式已變更或停用模組預設值）"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.display_name": {
-          "source": "Host key policy",
-          "message": "主機金鑰策略"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.short_desc": {
-          "source": "Policy for unknown host keys",
-          "message": "未知主機金鑰的處理策略"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.desc": {
-          "source": "Policy for unknown host keys when host-key verification is enabled: `reject` rejects unknown keys, `tofu` persists first-use keys to the configured known_hosts file, and `tofu-session` trusts unknown keys for the current connection only if no known_hosts file is configured",
-          "message": "主機金鑰驗證啟用時，對未知主機金鑰的處理策略：`reject` 拒絕未知金鑰，`tofu` 將首次使用的金鑰持久化至設定的 known_hosts 檔案，`tofu-session` 僅在未設定 known_hosts 檔案時，才信任本次連線的未知金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.display_name": {
-          "source": "Reject",
-          "message": "拒絕"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.short_desc": {
-          "source": "Reject unknown host keys",
-          "message": "拒絕未知主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.desc": {
-          "source": "Reject unknown host keys",
-          "message": "拒絕未知主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.display_name": {
-          "source": "Trust on first use",
-          "message": "首次使用時信任"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.short_desc": {
-          "source": "Trust unknown host keys on first use and persist them",
-          "message": "首次使用時信任未知主機金鑰並儲存至設定的 known_hosts 檔案"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.desc": {
-          "source": "Trust unknown host keys on first use and persist them to the configured known_hosts file",
-          "message": "首次使用時信任未知主機金鑰並儲存至設定的 known_hosts 檔案"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.display_name": {
-          "source": "Session trust on first use",
-          "message": "會話信任首次使用"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.short_desc": {
-          "source": "Trust unknown host keys for the current connection only when needed",
-          "message": "僅在必要時，才信任本次連線的未知主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.desc": {
-          "source": "Trust unknown host keys for the current connection only if no known_hosts file is configured",
-          "message": "僅在未設定 known_hosts 檔案時，才信任本次連線的未知主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.display_name": {
-          "source": "Verify host key",
-          "message": "驗證主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.short_desc": {
-          "source": "Enable host key verification against the known_hosts file",
-          "message": "啟用對 known_hosts 檔案的主機金鑰驗證"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.desc": {
-          "source": "Enable host key verification against the known_hosts file",
-          "message": "啟用對 known_hosts 檔案的主機金鑰驗證"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
-          "source": "Expected host key",
-          "message": "預期主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
-          "source": "The SHA256 fingerprint of the server's host key",
-          "message": "伺服器主機金鑰的 SHA256 指紋"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
-          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
-          "message": "伺服器的預期主機金鑰：`ssh-keygen -l` 所顯示的 OpenSSH SHA256 指紋（`SHA256:` 加上不含填補的 base64 摘要），前面可加上金鑰類型與空白（例如 `ssh-ed25519 SHA256:...`）；設定後，無論是否啟用主機金鑰驗證，都只接受此主機金鑰，而未針對該主機記錄的金鑰在任何主機金鑰原則下都只對此連線接受且不會被記錄；空值則不設定預期主機金鑰"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.display_name": {
-          "source": "Use SSH agent",
-          "message": "使用 SSH 代理"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.short_desc": {
-          "source": "Enable SSH agent authentication",
-          "message": "啟用 SSH 憑證代理驗證"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.desc": {
-          "source": "Enable SSH agent authentication; when enabled, the client will attempt to authenticate using keys from the running SSH agent before other methods",
-          "message": "啟用 SSH 代理驗證；啟用後，客戶端將優先嘗試使用執行中的 SSH 代理中的金鑰進行驗證，再嘗試其他方法"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2VlcGFsaXZlX2ludGVydmFs.display_name": {
           "source": "Keepalive interval",

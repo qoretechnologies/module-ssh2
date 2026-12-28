@@ -133,7 +133,7 @@ qore_external_binary_module(${module_name} ${PROJECT_VERSION} ${LIBSSH2_LDFLAGS}
 qore_external_user_module("qlib/SftpClientDataProvider" "")
 qore_external_user_module("qlib/SftpPollerUtil.qm" "")
 qore_external_user_module("qlib/SftpPoller.qm" "SftpPollerUtil")
-qore_external_user_module("qlib/Ssh2Connections.qm" "")
+qore_external_user_module("qlib/Ssh2Connections.qm" "SftpPollerUtil")
 
 # Reconcile the installed i18n catalog root against the fragments these modules
 # currently own.  Installing catalogs is otherwise additive: a fragment installed by
