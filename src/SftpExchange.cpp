@@ -176,7 +176,9 @@ public:
             err.raiseException("SFTP-EXCHANGE-UNSUPPORTED", "no qualified commit contract for this profile and policy");
             return;
         }
-        if (!input && policy == "replace" && !digest_given) {
+        // only the hosted backend keeps a committed file unchanged for all writers; with OpenSSH, no-replace applies to
+        // the file that this client publishes
+        if (!input && profile != "hosted-immutable" && !digest_given) {
             err.raiseException("SFTP-EXCHANGE-ARG", "a replaceable path requires a producer SHA-256");
             return;
         }
@@ -263,7 +265,7 @@ private:
             return isDigest(pin) && remote.compare(0, 9, "/inbound/") == 0
                 && remote.find('/', 9) == remote.npos && (!input || directory == "/staging");
         }
-        return profile == "openssh-posix" && policy == "replace";
+        return profile == "openssh-posix" && (policy == "replace" || policy == "no-replace");
     }
 
     void protocolError(const char* operation, int rc) {
@@ -321,6 +323,27 @@ private:
         }
         set("version", actual);
         return !qore_check_cancel(&err, "SFTP exchange commit");
+    }
+
+    // Returns true if the final path exists, also as a link without a target. An error of the check is not raised, as
+    // it would hide that of the rename.
+    bool targetExists() {
+        ExceptionSink check_err;
+        bool exists = false;
+        {
+            QSftpHelper check(&client, "SFTP-EXCHANGE-IO", "check final path", timeout, &check_err);
+            LIBSSH2_SFTP_ATTRIBUTES attrs;
+            int rc;
+            while ((rc = libssh2_sftp_stat_ex(client.sftp_session, remote.c_str(), remote.size(), LIBSSH2_SFTP_LSTAT,
+                    &attrs)) == LIBSSH2_ERROR_EAGAIN) {
+                if (check.waitSocket()) {
+                    break;
+                }
+            }
+            exists = !rc;
+        }
+        check_err.clear();
+        return exists;
     }
 
     void publish() {
@@ -421,8 +444,15 @@ private:
                 && status != LIBSSH2_FX_CONNECTION_LOST && status != LIBSSH2_FX_NO_CONNECTION) {
             outcome = "failed";
             owned = true;
+            // SFTP v3 has no status for an existing file: OpenSSH reports a general failure
+            if (profile == "openssh-posix" && policy == "no-replace" && status == LIBSSH2_FX_FAILURE
+                    && targetExists()) {
+                err.raiseException("SFTP-EXCHANGE-EXISTS", "'%s' exists already and was not replaced",
+                    remote.c_str());
+                return;
+            }
         }
-        protocolError("commit", rc);
+        err.raiseException("SFTP-EXCHANGE-IO", "commit failed (libssh2 %d, SFTP %lu)", rc, status);
     }
 
     void acquire() {

@@ -57,11 +57,20 @@ binary data = op.getOutput();@endcode
     32 KiB chunks and checks the declared length, an optional producer SHA-256, and the write and close acknowledgements.
 
     @par Endpoint profiles
-    - <tt>openssh-posix</tt> supports <tt>replace</tt> on a qualified OpenSSH SFTP v3 endpoint with the version 1
-      <tt>posix-rename@openssh.com</tt> extension. The client uses libssh2_sftp_posix_rename_ex() exclusively.
+    - <tt>openssh-posix</tt> supports <tt>replace</tt> and <tt>no-replace</tt> on a qualified OpenSSH SFTP v3 endpoint.
+      For <tt>replace</tt> the client uses the version 1 <tt>posix-rename@openssh.com</tt> extension exclusively.
       Configure a filesystem with atomic rename and a committed directory whose writers follow the partner agreement.
       Read-only acquisition checks the producer digest supplied by a committed manifest or a trusted equivalent.
       The operator qualifies how the producer publishes on this endpoint.
+    - <tt>no-replace</tt> with <tt>openssh-posix</tt> uses the ordinary SFTP v3 rename. OpenSSH then creates a hard link
+      with the committed name and removes the staged name, so that of several publishers with the same name exactly one
+      succeeds, and an existing file or link stays as it is. The others get the outcome <tt>failed</tt> with the error
+      <tt>SFTP-EXCHANGE-EXISTS</tt>, and their stages are removed. On a filesystem without hard links OpenSSH checks for
+      the name and renames after that: a file that another account or client creates between the two steps is then
+      replaced, so that two publishers can both get <tt>confirmed</tt>, and a symbolic link without a target is always
+      replaced. Use a filesystem with hard links, or make sure that there is only one publisher for a name. The policy
+      applies to the files that this client publishes; the server lets others replace them later, so acquisition from
+      this profile always needs the producer digest.
     - <tt>hosted-immutable</tt> supports <tt>no-replace</tt> on a dedicated module-ssh listener serving
       <tt>SftpServerDataProvider::StagedSftpExchange</tt>. Configure the listener's SSH identification
       <tt>banner</tt> as <tt>QoreStagedSFTP_1</tt> only for accounts bound to that backend. Verify its host key
@@ -70,9 +79,9 @@ binary data = op.getOutput();@endcode
       invokes the backend's transactional, principal-scoped uniqueness constraint. The pin, listener configuration
       and backend agreement are all required. The mapped server principal and durable server receipt can be
       obtained from the hosted backend by its operator.
-    - Other profile and policy combinations return <tt>unsupported</tt>. A file listing, age, SSH identification
-      string or successful trial rename cannot establish the publication agreement. The SFTP v3 ordinary rename
-      packet has no collision flags. See the
+    - Other profiles, and <tt>hosted-immutable</tt> with <tt>replace</tt>, return <tt>unsupported</tt>. A file listing,
+      age, SSH identification string or successful trial rename cannot establish the publication agreement. The SFTP v3
+      ordinary rename packet has no collision flags. See the
       <a href="https://github.com/openssh/openssh-portable/blob/master/PROTOCOL">OpenSSH extension specification</a>
       and <a href="https://libssh2.org/libssh2_sftp_posix_rename_ex.html">libssh2 POSIX rename API</a>.
 
@@ -92,6 +101,14 @@ binary data = op.getOutput();@endcode
         if (received.outcome != "confirmed") {
             throw "RECEIVE-FAILED", received.detail, received;
         }
+    }
+    @endcode
+    To publish only if the name is not used yet:
+    @code{.py}
+    spec.collision_policy = "no-replace";
+    sent = client.publishVerified(new BinaryInputStream(binary("abc")), spec);
+    if (sent.error == "SFTP-EXCHANGE-EXISTS") {
+        printf("%s was published before\n", spec.remote_path);
     }
     @endcode
     A producer can pass a FileInputStream directly. The provider actions accept a local filename. For multipart

@@ -10,6 +10,10 @@
       (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>).
 
     @section ssh2v220 ssh2 Module Version 2.2.0
+    - @ref Qore::SSH2::SFTPClient::publishVerified() "SFTPClient::publishVerified()" accepts the \c no-replace collision
+      policy with the \c openssh-posix profile: it fails with \c SFTP-EXCHANGE-EXISTS if the committed path exists, and
+      the file there stays as it is; see @ref ssh2verifiedexchange
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
     - Added @ref Qore::SSH2::SFTPClient::setHostKeyPin() "SFTPClient::setHostKeyPin()", a host key check in addition to
       all others; @ref SftpPoller::SftpPoller "SftpPoller" 1.11 checks its \c host_key_sha256 option with it at every
       connection, also without \c commit_profile, and refuses a value that is not a SHA-256 digest in lowercase hex

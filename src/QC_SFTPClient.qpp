@@ -60,11 +60,14 @@ hashdecl SftpExchangeSpec {
     string remote_path;
     //! Declared byte length, including zero for an empty member.
     int length;
-    //! Lowercase SHA-256 supplied by the producer. Required for acquisition from replaceable paths.
+    //! Lowercase SHA-256 supplied by the producer. Required for acquisition with openssh-posix.
     *string sha256;
     //! Absolute private staging directory on the same remote filesystem. Required for publication.
     *string staging_dir;
     //! Agreed collision policy: no-replace or replace.
+    /** With \c openssh-posix, \c no-replace fails with \c SFTP-EXCHANGE-EXISTS if the committed path exists; see
+        @ref ssh2verifiedexchange for file systems without hard links
+    */
     string collision_policy;
 }
 

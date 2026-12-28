@@ -296,8 +296,8 @@
           "message": "Wysyła plik na serwer SFTP"
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.desc": {
-          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` for replacement or `hosted-immutable` for enforced no-replace. Reconcile an `indeterminate` receipt before retrying.",
-          "message": "Przed opublikowaniem prywatnego pliku tymczasowego sprawdź długość i opcjonalny skrót producenta. Wybierz `openssh-posix`, aby zezwolić na zastąpienie, lub `hosted-immutable`, aby je zablokować. Przy wyniku `indeterminate` sprawdź stan przed ponowieniem."
+          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` to replace an existing file, or to refuse it with `no-replace`, or `hosted-immutable` for files that no one can replace. Reconcile an `indeterminate` receipt before retrying.",
+          "message": "Przed opublikowaniem prywatnego pliku tymczasowego sprawdź długość i opcjonalny skrót producenta. Wybierz `openssh-posix`, aby zastąpić istniejący plik lub odmówić jego zastąpienia za pomocą `no-replace`, albo `hosted-immutable` dla plików, których nikt nie może zastąpić. Przy wyniku `indeterminate` sprawdź stan przed ponowieniem."
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.display_name": {
           "source": "Publish verified file",

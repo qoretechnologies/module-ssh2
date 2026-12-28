@@ -74,7 +74,7 @@ module SftpClientDataProvider {
             "action": "publish-verified",
             "display_name": "Publish verified file",
             "short_desc": "Publish a complete file over SFTP",
-            "desc": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` for replacement or `hosted-immutable` for enforced no-replace. Reconcile an `indeterminate` receipt before retrying.",
+            "desc": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` to replace an existing file, or to refuse it with `no-replace`, or `hosted-immutable` for files that no one can replace. Reconcile an `indeterminate` receipt before retrying.",
             "action_code": DPAT_API,
             "options": DataProviderActionCatalog::getActionOptionFromFields(SftpPublishRequestType::Fields),
             "output_type": SftpExchangeReceiptDataType,
@@ -241,6 +241,8 @@ module SftpClientDataProvider {
       location with any option is refused if the code is restricted from the file system or the network
       (<a href="https://github.com/qoretechnologies/module-ssh2/issues/128">issue 128</a>)
     - Added publish-verified and acquire-verified actions with typed commit receipts.
+    - the publish-verified action accepts the \c no-replace collision policy with the \c openssh-posix profile
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
     - added host-key verification constructor options: \c known_hosts, \c host_key_policy,
       \c verify_host_key, \c use_agent, and \c keepalive_interval
     - corrected the source-owned provider presentation catalog so it contains the SFTP client actions without

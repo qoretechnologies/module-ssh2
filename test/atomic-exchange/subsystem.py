@@ -5,6 +5,7 @@
 from pathlib import Path
 import hashlib
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -45,6 +46,15 @@ def forward(server, req):
     return packet(server.stdout)
 
 
+def kill_connection():
+    """End the sshd process of this session, which the test's own server started for it."""
+    pid = os.getppid()
+    while not Path(f"/proc/{pid}/comm").read_text().startswith("sshd"):
+        # a shell between sshd and this process
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    os.kill(pid, signal.SIGKILL)
+
+
 def serve(server):
     paused = False
     while True:
@@ -73,6 +83,23 @@ def serve(server):
                 reply = status(request, 0)
             except FileExistsError:
                 reply = status(request, 4)
+        elif operation == 18 and fault == "lose-rename":
+            # the connection ends before the server gets the request
+            return
+        elif operation == 18 and fault == "drop-rename":
+            # the connection ends after the server has renamed the file
+            forward(server, request)
+            return
+        elif operation == 18 and fault == "kill-rename":
+            # the server has renamed the file, then the whole connection breaks
+            forward(server, request)
+            kill_connection()
+            return
+        elif operation == 18 and fault in ("rename-error", "rename-error-drop"):
+            reply = status(request, 4)
+        elif operation == 7 and fault == "rename-error-drop":
+            # the connection ends when the client looks at the final path
+            return
         elif operation == 6 and fault == "write-error":
             reply = status(request, 4)
         else:

@@ -14,15 +14,21 @@ class ContractTest inherits QUnit::Test {
     }
     private refusal() {
         SFTPClient c("sftp://fixture@127.0.0.1:1");
-        hash<SftpExchangeSpec> s = <SftpExchangeSpec>{"profile": "openssh-posix", "collision_policy": "no-replace",
+        hash<SftpExchangeSpec> s = <SftpExchangeSpec>{"profile": "hosted-immutable", "collision_policy": "replace",
+            "remote_path": "/inbound/orders", "staging_dir": "/staging", "length": 0,
+            "host_key_sha256": strmul("a", 64)};
+        assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
+        s = <SftpExchangeSpec>{"profile": "openssh-posix", "collision_policy": "keep-both",
             "remote_path": "/incoming/orders", "staging_dir": "/staging", "length": 0};
         assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
         s.profile = "generic-sftp-v3";
         assertEq("unsupported", c.acquireVerified(s, "/incoming/orders").outcome);
         if (ENV.QORE_TEST_UNQUALIFIED_LIBSSH2) {
             s.profile = "openssh-posix";
-            s.collision_policy = "replace";
-            assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
+            foreach string policy in ("no-replace", "replace") {
+                s.collision_policy = policy;
+                assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome, policy);
+            }
             assertEq("unsupported", c.acquireVerified(s, "/incoming/orders").outcome);
         }
     }
