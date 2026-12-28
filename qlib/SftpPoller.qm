@@ -26,7 +26,7 @@
 %requires qore >= 3.0
 %requires Util >= 3.2
 %requires(reexport) SftpPollerUtil >= 1.7
-%requires(reexport) ssh2 >= 2.1
+%requires(reexport) ssh2 >= 2.2
 
 %modern
 
@@ -35,7 +35,7 @@
 %requires DataProvider >= 3.13
 
 module SftpPoller {
-    version = "1.10";
+    version = "1.11";
     desc = "SftpPoller module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -165,6 +165,12 @@ poller.waitStop();
 */
 
 /** @page sftppollerreleasenotes SftpPoller Release Notes
+
+    @section sftppollerv1_11 Version 1.11
+    - the \c host_key_sha256 option is checked without \c commit_profile as well: every connection of the poller must
+      match it, in addition to the connection's own host key checks (see @ref Qore::SSH2::SFTPClient::setHostKeyPin()
+      "SFTPClient::setHostKeyPin()"); a value that is not 64 lowercase hexadecimal digits is refused by the constructors
+      (<a href="https://github.com/qoretechnologies/qore/issues/10391">qore issue 10391</a>)
 
     @section sftppollerv1_10 Version 1.10
     - the \c "sftp-file-event" action ("SFTP file received") no longer offers the connection-owned options listed in
@@ -490,7 +496,8 @@ public class SftpPoller {
         @param nconf a hash with the following optional keys:
         - \c commit_profile: opt in to hosted-immutable or openssh-sha256-name. Configure one absolute committed
           directory in path and an existing local_dir. Each callback receives a verified receipt.
-        - \c host_key_sha256: lowercase SHA-256 fingerprint of the qualified host key, required for hosted-immutable
+        - \c host_key_sha256: the SHA-256 digest of the server's host key as 64 lowercase hexadecimal digits: every
+          connection must match it, in addition to all other host key checks; required for hosted-immutable
         - \c atomic_transfer: if @ref True and \c local_dir is set, then \c tempfile_template is used to write SFTP
           files to a temporary filename during transfer
         - \c binary: if set to @ref Qore::True "True" then polled file contents are delivered in the event \c data
@@ -568,6 +575,7 @@ public class SftpPoller {
         if (conf.hasKey("local_dir") && !exists conf.local_dir) {
             remove conf.local_dir;
         }
+        validateHostKeyPin(conf);
         if (exists conf.commit_profile) {
             validateCommitOptions(conf);
         }
@@ -639,7 +647,8 @@ public class SftpPoller {
     /** @param nconf a hash with the following keys:
         - \c commit_profile: opt in to hosted-immutable or openssh-sha256-name. Configure one absolute committed
           directory in path and an existing local_dir. Each callback receives a verified receipt.
-        - \c host_key_sha256: lowercase SHA-256 fingerprint of the qualified host key, required for hosted-immutable
+        - \c host_key_sha256: the SHA-256 digest of the server's host key as 64 lowercase hexadecimal digits: every
+          connection must match it, in addition to all other host key checks; required for hosted-immutable
         - \c atomic_transfer: if @ref True and \c local_dir is set, then \c tempfile_template is used to write SFTP
           files to a temporary filename during transfer
         - \c binary: if set to @ref Qore::True "True" then polled file contents are delivered in the event \c data
@@ -729,6 +738,7 @@ public class SftpPoller {
         if (conf.hasKey("local_dir") && !exists conf.local_dir) {
             remove conf.local_dir;
         }
+        validateHostKeyPin(conf);
         if (exists conf.commit_profile) {
             validateCommitOptions(conf);
         }
@@ -849,6 +859,27 @@ public class SftpPoller {
         }
     }
 
+    private static nothing validateHostKeyPin(hash<auto> conf) {
+        if (!exists conf.host_key_sha256) {
+            return;
+        }
+        # the size is checked as well, as "$" also matches before a newline at the end
+        if (conf.host_key_sha256.typeCode() != NT_STRING || conf.host_key_sha256.size() != 64
+                || conf.host_key_sha256 !~ /^[a-f0-9]{64}$/) {
+            throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", sprintf("invalid host_key_sha256 value %y; expecting the SHA-256 "
+                "digest of the server's host key as 64 lowercase hexadecimal digits", conf.host_key_sha256);
+        }
+    }
+
+    #! sets the host key pin on a client, unless each exchange of a commit profile checks it
+    /** @throw SFTP-EXCHANGE-UNSUPPORTED the client is connected to a server with another host key
+    */
+    private pinHostKey(SFTPClient sftp) {
+        if (host_key_sha256 && !commit_profile) {
+            sftp.setHostKeyPin(host_key_sha256);
+        }
+    }
+
     private static nothing validateCommitOptions(hash<auto> conf) {
         softlist<string> dirs = conf.path ?? ".";
         if ((conf.commit_profile != "hosted-immutable" && conf.commit_profile != "openssh-sha256-name")
@@ -864,7 +895,7 @@ public class SftpPoller {
                 "an absolute writable local directory and remote files retained after acquisition";
         }
         if (conf.commit_profile == "hosted-immutable" && (dirs[0] != "/inbound"
-                || !conf.host_key_sha256 || conf.host_key_sha256 !~ /^[a-f0-9]{64}$/)) {
+                || !conf.host_key_sha256)) {
             throw "SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "Hosted immutable polling requires /inbound and a pinned host key";
         }
     }
@@ -979,6 +1010,7 @@ public class SftpPoller {
         if (info.ssh2port) {
             url += sprintf(":%d", info.ssh2port);
         }
+        pinHostKey(sftp);
         if (!commit_profile) {
             logDetail("%s: logging in (timeout %y)", url, timeout);
             sftp.connect(timeout);
@@ -1575,6 +1607,7 @@ public class SftpPoller {
             self.sftp = sftp;
             return;
         }
+        pinHostKey(sftp);
         if (!ih.connected) {
             logDetail("%s: logging in (timeout %y)", url, timeout);
             sftp.connect(timeout);

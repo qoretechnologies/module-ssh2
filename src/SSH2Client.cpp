@@ -1846,7 +1846,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
     int hostkey_type = 0;
     const char* hostkey = libssh2_session_hostkey(ssh_session, &hostkey_len, &hostkey_type);
     if (!hostkey) {
-        if (!verify_host_key && !pinned) {
+        if (!verify_host_key && !pinned && host_key_pin.empty()) {
             // nothing to verify, and no key to report
             return 0;
         }
@@ -1860,6 +1860,11 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
     // the expected key is checked first, so a key that is not the expected one is refused before the known_hosts
     // file or the host key store is read or written
     if (pinned && checkExpectedHostKeyUnlocked(digest, type_name, xsink)) {
+        disconnectUnlocked(true);
+        return -1;
+    }
+    // the host key pin is one more check: a key that matches it must pass all the others as well
+    if (!host_key_pin.empty() && checkHostKeyPinUnlocked(host_key_pin, digest, type_name, xsink)) {
         disconnectUnlocked(true);
         return -1;
     }
@@ -2085,6 +2090,36 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
     return 0;
 }
 
+//! returns the raw SHA256 digest as lowercase hex
+static std::string ssh2_sha256_hex(const std::string& digest) {
+    static const char digits[] = "0123456789abcdef";
+    std::string rv;
+    rv.reserve(digest.size() * 2);
+    for (unsigned char c : digest) {
+        rv += digits[c >> 4];
+        rv += digits[c & 0xf];
+    }
+    return rv;
+}
+
+int SSH2Client::checkHostKeyPinUnlocked(const std::string& pin, const std::string& digest, const char* type_name,
+        ExceptionSink* xsink) const {
+    if (digest.size() != SSH2_SHA256_DIGEST_LEN) {
+        // never skip the check: without the digest of the server's key it cannot match
+        xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "a host key pin is set for '%s:%d', but the SHA256 "
+            "digest of the server's host key could not be computed; refusing to connect", sshhost.c_str(), sshport);
+        return -1;
+    }
+    std::string key = ssh2_sha256_hex(digest);
+    assert(pin.size() == key.size());
+    if (!CRYPTO_memcmp(key.data(), pin.data(), key.size())) {
+        return 0;
+    }
+    xsink && xsink->raiseException("SFTP-EXCHANGE-UNSUPPORTED", "the host key of '%s:%d' (%s, SHA-256 %s) does not "
+        "match the host key pin (%s)", sshhost.c_str(), sshport, type_name, key.c_str(), pin.c_str());
+    return -1;
+}
+
 int SSH2Client::checkExpectedHostKeyUnlocked(const std::string& digest, const char* type_name,
         ExceptionSink* xsink) const {
     assert(expected_host_key_sha256.size() == SSH2_SHA256_DIGEST_LEN);
@@ -2179,6 +2214,52 @@ QoreStringNode* SSH2Client::getExpectedHostKey() const {
     }
     rv->concat(ssh2_sha256_fingerprint(expected_host_key_sha256));
     return rv;
+}
+
+int SSH2Client::setHostKeyPin(const QoreString* pin, ExceptionSink* xsink) {
+    std::string value;
+    if (pin) {
+#ifndef LIBSSH2_HOSTKEY_HASH_SHA256
+        xsink->raiseException("MISSING-FEATURE-ERROR", "a host key pin cannot be set: the ssh2 module was compiled "
+            "with a version of libssh2 that cannot compute SHA256 host key fingerprints");
+        return -1;
+#else
+        TempEncodingHelper str(pin, QCS_UTF8, xsink);
+        if (!str) {
+            return -1;
+        }
+        value.assign(str->c_str(), str->size());
+        if (value.size() != SSH2_SHA256_DIGEST_LEN * 2
+                || value.find_first_not_of("0123456789abcdef") != value.npos) {
+            xsink->raiseException("SSH2-HOSTKEY-FINGERPRINT-ERROR", "invalid host key pin: expecting the SHA-256 "
+                "digest of the host key as %d lowercase hexadecimal digits", (int)SSH2_SHA256_DIGEST_LEN * 2);
+            return -1;
+        }
+#endif
+    }
+    AutoLocker al(m);
+    if (sshSessionActiveUnlocked()) {
+        if (value.empty() || !ssh_session || connect_in_progress || poll_op_in_progress) {
+            xsink->raiseException(SSH2_CONNECTED, "%s is not allowed when %s", value.empty()
+                ? "clearing the host key pin" : "setting the host key pin", value.empty()
+                ? "connected or connecting" : "connecting or while a poll operation is in progress");
+            return -1;
+        }
+        // the key of the connection that is already there is checked now, as it will not be checked again
+        int type = 0;
+        size_t len = 0;
+        libssh2_session_hostkey(ssh_session, &len, &type);
+        if (checkHostKeyPinUnlocked(value, ssh2_host_key_sha256(ssh_session), ssh2_hostkey_type_name(type), xsink)) {
+            return -1;
+        }
+    }
+    host_key_pin = value;
+    return 0;
+}
+
+QoreStringNode* SSH2Client::getHostKeyPin() const {
+    AutoLocker al(m);
+    return host_key_pin.empty() ? nullptr : new QoreStringNode(host_key_pin);
 }
 
 QoreHashNode* SSH2Client::getHostKeyInfo(ExceptionSink* xsink) const {

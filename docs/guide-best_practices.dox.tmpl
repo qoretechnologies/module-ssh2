@@ -53,6 +53,8 @@
     - a qualified exchange (verified publication, acquisition or polling) without its own \c host_key_sha256 pin still
       requires a key that matches the known_hosts file or the host key store: the pin is checked in addition, but does
       not enroll the key for it
+    - @ref Qore::SSH2::SFTPClient::setHostKeyPin() "SFTPClient::setHostKeyPin()" (the \c host_key_sha256 option of the
+      SFTP poller) only adds a check: the key must match, and an unknown key is still handled by the policy
 
     The pin is a setting of the object only and has no process-wide default.  It never widens what an object accepts
     beyond what its own configuration can already accept (code that can set a pin on an object can also disable its

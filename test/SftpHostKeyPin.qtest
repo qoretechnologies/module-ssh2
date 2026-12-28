@@ -1,0 +1,487 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# test-platform: macos - SFTP over a loopback sshd started per connection by a relay, and host key digests of libssh2
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.2
+
+%try-module process
+%define NoProcess
+%endtry
+
+%requires Util
+%requires FsUtil
+%requires QUnit
+%requires SftpPoller
+
+%exec-class SftpHostKeyPinTest
+
+#! A poller that keeps the events of its files and can use its client directly
+class PinSftpPoller inherits SftpPoller {
+    public {
+        list<hash<SftpPollerFileEventInfo>> events = ();
+    }
+
+    constructor(hash<auto> options) : SftpPoller(options) {
+    }
+
+    constructor(SFTPClient sftp, hash<auto> options) : SftpPoller(sftp, options) {
+    }
+
+    singleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+        events += fih;
+    }
+
+    postSingleFileEvent(hash<SftpPollerFileEventInfo> fih) {
+    }
+
+    disconnectClient() {
+        if (sftp.connected()) {
+            sftp.disconnect();
+        }
+    }
+
+    *string getPin() {
+        return sftp.getHostKeyPin();
+    }
+}
+
+#! SFTPClient::setHostKeyPin() and the host_key_sha256 option of SftpPoller (qore#10391)
+/** The test's sshd is the one of SftpStatedSize.qtest (test/stated-size/); it reads its configuration for each
+    connection, so the host key of the server is changed between two connections with setServerKey().  The names of the
+    files that a client read are in the server's state directory.
+*/
+class SftpHostKeyPinTest inherits QUnit::Test {
+    private {
+        #! the directory of the server's keys and configuration
+        TmpDir dir;
+
+%ifndef NoProcess
+        #! the relay that starts sshd for each connection
+        *Process relay;
+%endif
+
+        #! the URL of the server
+        string url;
+
+        #! the client's options
+        hash<auto> client_opts;
+
+        #! the state directory of the server: the root directory's listing and the files removed from it
+        string state;
+
+        #! the SHA-256 digests of the server's first and second host key in hex
+        string pin;
+        string other_pin;
+
+        #! the reason why the server cannot be started, if any
+        *string skip_reason;
+
+        #! the process-wide default known_hosts file, which the test restores
+        *string default_known_hosts;
+    }
+
+    constructor() : QUnit::Test("SftpHostKeyPin", "1.0", \ARGV) {
+        dir = new TmpDir("sftp-host-key-pin-");
+        # no client uses the user's known_hosts file: the test's server listens on a new port each time, and only
+        # its expected host key is checked
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile("");
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+        addTestCase("a client's pin", \clientPinTest());
+        addTestCase("the pin only adds a check", \additionalCheckTest());
+        addTestCase("the pin of a connected client", \connectedClientTest());
+        addTestCase("a malformed pin of a client", \malformedClientPinTest());
+        addTestCase("the pin of the non-blocking connection", \pollOperationTest());
+        addTestCase("a poller with a matching pin", \pollerMatchTest());
+        addTestCase("a poller with another pin", \pollerMismatchTest());
+        addTestCase("a poller that connects again", \pollerReconnectTest());
+        addTestCase("a poller's new client", \pollerNewClientTest());
+        addTestCase("a malformed host_key_sha256 option", \malformedOptionTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+%ifdef NoProcess
+        skip_reason = "the process module is not available";
+%else
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen", "python3") {
+            if (system("command -v " + bin + " >/dev/null 2>&1")) {
+                skip_reason = sprintf("%s is not available", bin);
+                return;
+            }
+        }
+        string d = dir.path;
+        state = d + "/state";
+        mkdir(state);
+        # sshd does not run in the current directory: the paths it gets are absolute
+        string script_dir = normalize_dir(get_script_dir());
+        foreach string key in ("hk", "hk2", "ck") {
+            if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s/%s", d, key))) {
+                throw "TEST-ERROR", "ssh-keygen failed";
+            }
+        }
+        copy_file(d + "/ck.pub", d + "/authorized_keys");
+        setServerKey("hk");
+        pin = getPin("hk");
+        other_pin = getPin("hk2");
+        string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
+            d + "/sshd_config"));
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = relay.readStdout(64, 30s);
+            if (!exists s) {
+                throw "TEST-ERROR", sprintf("the relay did not start: %s", relay.readStderr(4096, 0) ?? "");
+            }
+            line += s;
+        }
+        url = sprintf("sftp://%s@127.0.0.1:%d", getusername(), int(trim(line)));
+        client_opts = {
+            "keyfile": d + "/ck",
+            "expected_host_key": fp,
+            "use_agent": False,
+        };
+%endif
+    }
+
+    globalTearDown() {
+%ifndef NoProcess
+        if (relay) {
+            if (relay.running()) {
+                relay.terminate();
+            }
+            relay.wait();
+        }
+%endif
+    }
+
+    #! Writes the server's configuration, which each new connection reads, with the host key file given
+    private setServerKey(string key) {
+        string d = dir.path;
+        File f();
+        f.open2(d + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("HostKey %s/%s\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\nLogLevel ERROR\n"
+            "Subsystem sftp %s %s/stated-size/fake_sftp_server.py %s\n", d, key, d, get_python(),
+            normalize_dir(get_script_dir()), state));
+        f.close();
+    }
+
+    #! Returns the SHA-256 digest of a public host key in hex
+    private string getPin(string key) {
+        list<string> parts = ReadOnlyFile::readTextFile(sprintf("%s/%s.pub", dir.path, key)).split(" ");
+        return SHA256(parse_base64_string(parts[1]));
+    }
+
+    private checkServer() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        setServerKey("hk");
+    }
+
+    #! A client without an expected host key that trusts any key of the server for the connection
+    private SFTPClient getClient() {
+        SFTPClient sc(url);
+        sc.setKeys(client_opts.keyfile, client_opts.keyfile + ".pub");
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUseSession);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        return sc;
+    }
+
+    private hash<auto> getOptions() {
+        hash<UrlInfo> u = parse_url(url);
+        return {
+            "host": u.host,
+            "port": u.port,
+            "user": u.username,
+            "keyfile": client_opts.keyfile,
+            "host_key_policy": "tofu-session",
+            "use_agent": False,
+            "poll_interval": 1,
+            "timeout": 30s,
+        };
+    }
+
+    #! Sets the files that the server lists, and forgets its requests
+    private setListing(softlist<string> names) {
+        foreach string name in (("listing", "requests", "removed")) {
+            File f();
+            f.open2(state + "/" + name, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+            if (name == "listing") {
+                f.write((foldl $1 + "\n" + $2, names) + "\n");
+            }
+            f.close();
+        }
+    }
+
+    #! Returns the error of a call; the test fails if there is none
+    private hash<ExceptionInfo> getError(code c, string label) {
+        try {
+            c();
+        } catch (hash<ExceptionInfo> ex) {
+            return ex;
+        }
+        fail(label + ": no exception");
+        return <ExceptionInfo>{};
+    }
+
+    private checkMismatch(code c, string label, string key = pin, string wanted = other_pin) {
+        hash<ExceptionInfo> ex = getError(c, label);
+        assertEq("SFTP-EXCHANGE-UNSUPPORTED", ex.err, label + ": " + ex.desc);
+        assertTrue(ex.desc.find("SHA-256 " + key) > 0, ex.desc);
+        assertTrue(ex.desc.find("pin (" + wanted + ")") > 0, ex.desc);
+    }
+
+    clientPinTest() {
+        checkServer();
+        SFTPClient sc = getClient();
+        assertEq(NOTHING, sc.getHostKeyPin());
+        sc.setHostKeyPin(pin);
+        assertEq(pin, sc.getHostKeyPin());
+        sc.connect(30s);
+        assertTrue(boolean(sc.connected()));
+        sc.disconnect();
+        # the pin stays for the next connection: the server has another key now
+        setServerKey("hk2");
+        checkMismatch(sub () { sc.connect(30s); }, "second connection", other_pin, pin);
+        assertFalse(boolean(sc.connected()));
+        assertEq(NOTHING, sc.getHostKeyFingerprint());
+        # a command that connects by itself is refused as well
+        checkMismatch(sub () { sc.listFull(NOTHING, 30s); }, "command", other_pin, pin);
+        sc.setHostKeyPin(NOTHING);
+        assertEq(NOTHING, sc.getHostKeyPin());
+        sc.connect(30s);
+        sc.disconnect();
+
+        # the key is refused before the login: a client whose login would fail gets the error of the pin
+        sc = new SFTPClient(url);
+        sc.setKeys(dir.path + "/hk", dir.path + "/hk.pub");
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUseSession);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        assertThrows("SSH2CLIENT-AUTH-ERROR", \sc.connect(), 30s);
+        sc.setHostKeyPin(pin);
+        checkMismatch(sub () { sc.connect(30s); }, "before the login", other_pin, pin);
+    }
+
+    additionalCheckTest() {
+        checkServer();
+        # an unknown key that matches the pin is still refused by the policy
+        SFTPClient sc = getClient();
+        sc.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        sc.setHostKeyPin(pin);
+        hash<ExceptionInfo> ex = getError(sub () { sc.connect(30s); }, "reject");
+        assertRegex("^SSH2-HOSTKEY-", ex.err);
+        # both the expected host key and the pin must match
+        sc = getClient();
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setHostKeyPin(other_pin);
+        checkMismatch(sub () { sc.connect(30s); }, "the pin does not match");
+        sc = getClient();
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setHostKeyPin(other_pin);
+        setServerKey("hk2");
+        assertThrows("SSH2-HOSTKEY-MISMATCH", \sc.connect(), 30s);
+        setServerKey("hk");
+        # the pin is checked without verification too
+        sc = getClient();
+        sc.setVerifyHostKey(False);
+        sc.setHostKeyPin(other_pin);
+        checkMismatch(sub () { sc.connect(30s); }, "no verification");
+        # the key that does not match is not recorded; the one that matches is
+        string kh = dir.path + "/known_hosts";
+        foreach string value in ((other_pin, pin)) {
+            sc = getClient();
+            sc.setHostKeyPolicy(Ssh2HostKeyPolicy::TrustOnFirstUse);
+            sc.setKnownHostsFile(kh);
+            sc.setHostKeyPin(value);
+            if (value == pin) {
+                sc.connect(30s);
+                sc.disconnect();
+            } else {
+                checkMismatch(sub () { sc.connect(30s); }, "not recorded");
+            }
+            assertEq(value == pin, is_file(kh), value);
+        }
+    }
+
+    connectedClientTest() {
+        checkServer();
+        SFTPClient sc = getClient();
+        sc.connect(30s);
+        on_exit sc.disconnect();
+        checkMismatch(sub () { sc.setHostKeyPin(other_pin); }, "connected");
+        assertEq(NOTHING, sc.getHostKeyPin());
+        assertTrue(boolean(sc.connected()));
+        sc.setHostKeyPin(pin);
+        assertEq(pin, sc.getHostKeyPin());
+        # it cannot be cleared or replaced while the client is connected
+        assertThrows("SSH2-CONNECTED", \sc.setHostKeyPin());
+        checkMismatch(sub () { sc.setHostKeyPin(other_pin); }, "replaced");
+        assertEq(pin, sc.getHostKeyPin());
+    }
+
+    private list<string> getMalformed() {
+        return ("", pin.upr(), pin.substr(1), pin + "0", pin.substr(1) + "g", pin + "\n", pin.substr(1) + "\n",
+            " " + pin.substr(1), client_opts.expected_host_key);
+    }
+
+    malformedClientPinTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        SFTPClient sc = getClient();
+        sc.setHostKeyPin(pin);
+        foreach string value in (getMalformed()) {
+            assertThrows("SSH2-HOSTKEY-FINGERPRINT-ERROR", \sc.setHostKeyPin(), value);
+            assertEq(pin, sc.getHostKeyPin(), sprintf("%y", value));
+        }
+        # the encoding of the string is not relevant
+        sc.setHostKeyPin(NOTHING);
+        sc.setHostKeyPin(convert_encoding(pin, "UTF-16LE"));
+        assertEq(pin, sc.getHostKeyPin());
+    }
+
+    pollOperationTest() {
+        checkServer();
+        setListing("20-20-a");
+        foreach string value in ((other_pin, pin)) {
+            SFTPClient sc = getClient();
+            sc.setHostKeyPin(value);
+            # a refused client is not connected
+            on_exit if (sc.connected()) {
+                sc.disconnect();
+            }
+            if (value == pin) {
+                assertEq(binary(strmul("a", 20)), runPoller(sc.startPollGetFile("20-20-a")));
+            } else {
+                checkMismatch(sub () { runPoller(sc.startPollGetFile("20-20-a")); }, "poll operation");
+                assertFalse(boolean(sc.connected()));
+            }
+        }
+    }
+
+    #! Runs a poll operation to its end and returns its output
+    private auto runPoller(AbstractPollOperation op) {
+        while (*hash<SocketPollInfo> info = op.continuePoll()) {
+            Socket::poll((info,), 30s);
+        }
+        assertTrue(op.goalReached());
+        return op.getOutput();
+    }
+
+    pollerMatchTest() {
+        checkServer();
+        TmpDir tmp("sftp-host-key-pin-");
+        foreach string ctor in (("options", "client", "connected client")) {
+            setListing("20-20-a");
+            hash<auto> opts = getOptions() + {"host_key_sha256": pin};
+            PinSftpPoller poller = ctor == "options" ? new PinSftpPoller(opts)
+                : new PinSftpPoller(getPollerClient(ctor), opts);
+            on_exit poller.disconnectClient();
+            assertEq(pin, poller.getPin(), ctor);
+            poller.runOnce();
+            assertEq(("20-20-a",), (map $1.name, poller.events), ctor);
+        }
+        # without the option there is no pin
+        PinSftpPoller poller(getOptions());
+        on_exit poller.disconnectClient();
+        assertEq(NOTHING, poller.getPin());
+    }
+
+    private SFTPClient getPollerClient(string ctor) {
+        SFTPClient sc = getClient();
+        if (ctor == "connected client") {
+            sc.connect(30s);
+        }
+        return sc;
+    }
+
+    pollerMismatchTest() {
+        checkServer();
+        TmpDir tmp("sftp-host-key-pin-");
+        setListing("20-20-a");
+        hash<auto> opts = getOptions() + {"host_key_sha256": other_pin};
+        checkMismatch(sub () { new PinSftpPoller(opts); }, "options");
+        foreach string ctor in (("client", "connected client")) {
+            SFTPClient sc = getPollerClient(ctor);
+            on_exit if (sc.connected()) {
+                sc.disconnect();
+            }
+            checkMismatch(sub () { new PinSftpPoller(sc, opts); }, ctor);
+        }
+        # the committed modes raise the same error when they read the directory
+        hash<auto> committed = opts + {"commit_profile": "openssh-sha256-name", "path": "/in", "local_dir": tmp.path};
+        PinSftpPoller poller(committed);
+        on_exit poller.disconnectClient();
+        assertThrows("SFTP-EXCHANGE-UNSUPPORTED", \poller.runOnce());
+        assertEq((), poller.events);
+        # no request reached the server
+        assertEq("", ReadOnlyFile::readTextFile(state + "/requests"));
+    }
+
+    pollerReconnectTest() {
+        checkServer();
+        setListing("20-20-a");
+        PinSftpPoller poller(getOptions() + {"host_key_sha256": pin});
+        on_exit poller.disconnectClient();
+        poller.runOnce();
+        assertEq(1, poller.events.size());
+        # the connection is lost, and the server has another key: nothing is read from it
+        poller.disconnectClient();
+        setServerKey("hk2");
+        setListing("20-20-a");
+        checkMismatch(sub () { poller.runOnce(); }, "reconnect", other_pin, pin);
+        assertEq(1, poller.events.size());
+        assertEq("", ReadOnlyFile::readTextFile(state + "/requests"));
+        # it goes on when the server has the right key again
+        setServerKey("hk");
+        poller.runOnce();
+        assertEq(2, poller.events.size());
+    }
+
+    pollerNewClientTest() {
+        checkServer();
+        setListing("20-20-a");
+        PinSftpPoller poller(getOptions() + {"host_key_sha256": pin});
+        on_exit poller.disconnectClient();
+        setServerKey("hk2");
+        SFTPClient sc = getClient();
+        checkMismatch(sub () { poller.updateOptions(sc); }, "new client", other_pin, pin);
+        assertFalse(boolean(sc.connected()));
+        # the poller keeps its connection
+        poller.runOnce();
+        assertEq(1, poller.events.size());
+    }
+
+    malformedOptionTest() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        TmpDir tmp("sftp-host-key-pin-");
+        setServerKey("hk");
+        hash<auto> plain = getOptions();
+        hash<auto> openssh = plain + {"commit_profile": "openssh-sha256-name", "path": "/in", "local_dir": tmp.path};
+        hash<auto> hosted = openssh + {"commit_profile": "hosted-immutable", "path": "/inbound"};
+        foreach hash<auto> opts in ((plain, openssh, hosted)) {
+            foreach auto value in (getMalformed() + (12, True, binary(pin))) {
+                opts.host_key_sha256 = value;
+                assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "host_key_sha256",
+                    sub () { new PinSftpPoller(opts); });
+                assertThrows("SFTPPOLLER-CONSTRUCTOR-ARG-ERROR", "host_key_sha256",
+                    sub () { new PinSftpPoller(getClient(), opts); });
+            }
+        }
+    }
+}
+
+#! Returns the Python interpreter that runs the server's scripts
+string sub get_python() {
+    return trim(backquote("command -v python3"));
+}
