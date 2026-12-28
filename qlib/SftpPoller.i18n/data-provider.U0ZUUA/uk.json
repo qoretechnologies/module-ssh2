@@ -67,18 +67,6 @@
           "source": "Use an atomic file transfer mechanism",
           "message": "Використовувати механізм атомарної передачі файлів"
         },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.desc": {
-          "source": "A path to an SSH private key file in PEM format to use for key-based authentication",
-          "message": "Шлях до файлу приватного ключа SSH у форматі PEM для автентифікації на основі ключів"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.display_name": {
-          "source": "SSH private key",
-          "message": "Приватний ключ SSH"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2V5ZmlsZQ.short_desc": {
-          "source": "A path to an SSH private key file in PEM format",
-          "message": "Шлях до файлу приватного ключа SSH у форматі PEM"
-        },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
           "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
           "message": "Закріплений ключ хоста SSH у шістнадцятковому записі малими літерами, обов’язковий для серверного профілю"
@@ -286,102 +274,6 @@
         "app.U0ZUUA.short_desc": {
           "source": "Generic SFTP server for exchanging files with SFTP",
           "message": "Універсальний сервер SFTP для обміну файлами через SFTP"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.display_name": {
-          "source": "Known hosts file",
-          "message": "Файл відомих хостів"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.short_desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification",
-          "message": "Шлях до файлу known_hosts OpenSSH для перевірки ключів хоста"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a25vd25faG9zdHM.desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
-          "message": "Шлях до файлу known_hosts OpenSSH для перевірки ключів хоста; змінні середовища можуть мати префікс '$' у шляху; якщо встановлено порожній рядок, файл known_hosts не конфігурується; якщо не встановлено, застосовується значення за замовчуванням модуля ssh2 (зазвичай файл ~/.ssh/known_hosts користувача, якщо вкладене застосування не змінило або не вимкнуло значення за замовчуванням)"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.display_name": {
-          "source": "Host key policy",
-          "message": "Політика ключів хостів"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.short_desc": {
-          "source": "Policy for unknown host keys",
-          "message": "Політика для невідомих ключів хостів"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.desc": {
-          "source": "Policy for unknown host keys when host-key verification is enabled: `reject` rejects unknown keys, `tofu` persists first-use keys to the configured known_hosts file, and `tofu-session` trusts unknown keys for the current connection only if no known_hosts file is configured",
-          "message": "Політика для невідомих ключів хостів, коли перевірка ключів хостів увімкнена: `reject` відхиляє невідомі ключі, `tofu` зберігає ключі першого використання у налаштованому файлі known_hosts, а `tofu-session` надає довіру невідомим ключам хостів лише для поточного з’єднання, якщо не налаштовано файл known_hosts"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.display_name": {
-          "source": "Reject",
-          "message": "Відхилити"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.short_desc": {
-          "source": "Reject unknown host keys",
-          "message": "Відхиляти невідомі ключі хоста"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnJlamVjdA.desc": {
-          "source": "Reject unknown host keys",
-          "message": "Відхиляти невідомі ключі хоста"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.display_name": {
-          "source": "Trust on first use",
-          "message": "Надійність при першому використанні"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.short_desc": {
-          "source": "Trust unknown host keys on first use and persist them",
-          "message": "Надійність невідомих ключів хостів при першому використанні та їх збереження"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnU.desc": {
-          "source": "Trust unknown host keys on first use and persist them to the configured known_hosts file",
-          "message": "Надавати довіру невідомим ключам хоста при першому використанні та зберігати їх у конфігурованому файлі known_hosts"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.display_name": {
-          "source": "Session trust on first use",
-          "message": "Надійність сеансу при першому використанні"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.short_desc": {
-          "source": "Trust unknown host keys for the current connection only when needed",
-          "message": "Trust unknown host keys only for current connection when needed"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfcG9saWN5.allowed-value.c3RyaW5nOnRvZnUtc2Vzc2lvbg.desc": {
-          "source": "Trust unknown host keys for the current connection only if no known_hosts file is configured",
-          "message": "Надійність невідомих ключів хостів лише для поточного з’єднання, якщо не налаштовано файл known_hosts"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.display_name": {
-          "source": "Verify host key",
-          "message": "Перевірити ключ хоста"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.short_desc": {
-          "source": "Enable host key verification against the known_hosts file",
-          "message": "Увімкнути перевірку ключа хоста проти файлу known_hosts"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dmVyaWZ5X2hvc3Rfa2V5.desc": {
-          "source": "Enable host key verification against the known_hosts file",
-          "message": "Увімкнути перевірку ключа хоста проти файлу known_hosts"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.display_name": {
-          "source": "Expected host key",
-          "message": "Очікуваний ключ хоста"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.short_desc": {
-          "source": "The SHA256 fingerprint of the server's host key",
-          "message": "Відбиток SHA256 ключа хоста сервера"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.ZXhwZWN0ZWRfaG9zdF9rZXk.desc": {
-          "source": "The expected host key of the server: an OpenSSH SHA256 fingerprint as printed by `ssh-keygen -l` (`SHA256:` and the digest in base64 without padding), optionally preceded by the key type and a space (ex: `ssh-ed25519 SHA256:...`); when set, only this host key is accepted, whether or not host key verification is enabled, and a key that is not recorded for the host is accepted for the connection under every host key policy without being recorded; an empty value sets no expected host key",
-          "message": "Очікуваний ключ хоста сервера: відбиток OpenSSH SHA256 у вигляді, який виводить `ssh-keygen -l` (`SHA256:` і геш у base64 без доповнення), за бажанням з попереднім типом ключа та пробілом (напр. `ssh-ed25519 SHA256:...`); якщо його задано, приймається лише цей ключ хоста незалежно від того, чи ввімкнено перевірку ключів хоста, а ключ, не записаний для хоста, приймається для з'єднання за будь-якої політики ключів хоста без запису; порожнє значення не задає очікуваного ключа хоста"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.display_name": {
-          "source": "Use SSH agent",
-          "message": "Використовувати SSH-агент"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.short_desc": {
-          "source": "Enable SSH agent authentication",
-          "message": "Увімкнути автентифікацію через SSH-агент"
-        },
-        "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.dXNlX2FnZW50.desc": {
-          "source": "Enable SSH agent authentication; when enabled, the client will attempt to authenticate using keys from the running SSH agent before other methods",
-          "message": "Увімкнути автентифікацію через SSH-агент; коли увімкнено, клієнт спробує автентифікуватися за допомогою ключів із запущеного SSH-агента перед іншими методами"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.a2VlcGFsaXZlX2ludGVydmFs.display_name": {
           "source": "Keepalive interval",

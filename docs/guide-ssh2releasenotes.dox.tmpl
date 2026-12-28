@@ -5,6 +5,11 @@
     @tableofcontents
 
     @section ssh2v220 ssh2 Module Version 2.2.0
+    - The \c "sftp-file-event" action ("SFTP file received") in @ref sftppollerintro "SftpPoller" 1.10 no longer
+      offers the connection-owned options listed in @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions"
+      (\c url, \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key, \c use_agent and
+      \c expected_host_key), sharing the list with @ref Ssh2Connections::SftpConnection "SftpConnection"; all other
+      poller constructor options remain offered (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>).
     - The memory for a file that @ref Qore::SSH2::SFTPClient::getFile() "SFTPClient::getFile()",
       @ref Qore::SSH2::SFTPClient::getTextFile() "SFTPClient::getTextFile()" and
       @ref Qore::SSH2::SFTPClient::startPollGetFile() "SFTPClient::startPollGetFile()" read grows with the data

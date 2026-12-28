@@ -91,6 +91,7 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         addTestCase("options that tune the poller stay with the caller", \tuningOptionsTest());
         addTestCase("binary and encoding options and event type info", \binaryOptionAndEventTypeTest());
         addTestCase("errors give no secret", \noSecretTest());
+        addTestCase("sftp-file-event action omits connection-owned options", \actionOptionsTest());
         set_return_value(main());
     }
 
@@ -482,5 +483,31 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         assertEq(-1, ex.desc.find("other.example.invalid"));
         # the connection is named with its safe URL
         assertTrue(ex.desc.find("sftp://user:<masked>@Host.Example.invalid/inbound") >= 0, ex.desc);
+    }
+
+    actionOptionsTest() {
+        hash<DataProviderActionInfo> action = DataProviderActionCatalog::getAppActionEx(SftpPoller::AppName,
+            EVENT_SFTP_FILE);
+        hash<string, hash<ActionOptionInfo>> opts = action.options;
+        list<string> action_excluded = SftpPoller::SubtypeTargetOptions;
+        # 1. none of SubtypeTargetOptions, and none of path, user, pass, is offered on the action
+        foreach string opt in (action_excluded + ("path", "user", "pass")) {
+            assertFalse(opts.hasKey(opt), sprintf("action must not offer connection option %y", opt));
+        }
+
+        # 2. every other constructor option of the poller is still offered, and mask stays preselected & required
+        list<string> expected = sort(keys (SftpPollerDataProviderBase::ConstructorOptions - action_excluded));
+        assertEq(expected, sort(keys opts));
+        assertTrue(opts.mask.preselected);
+        assertTrue(opts.mask.required);
+
+        # 3. the list used by the action and the one of the connection are the same
+        list<string> omitted = select keys SftpPollerDataProviderBase::ConstructorOptions, !opts.hasKey($1);
+        assertEq(sort(action_excluded), sort(omitted));
+%ifndef NoReflection
+        list<string> conn_opts = Class::forName("SftpConnection").getConstant("SubtypeTargetOptions").getValue();
+        assertEq(conn_opts, action_excluded);
+        assertEq(sort(conn_opts), sort(omitted));
+%endif
     }
 }

@@ -25,7 +25,7 @@
 # make sure we have the required qore version
 %requires qore >= 3.0
 %requires Util >= 3.2
-%requires(reexport) SftpPollerUtil >= 1.6
+%requires(reexport) SftpPollerUtil >= 1.7
 %requires(reexport) ssh2 >= 2.1
 
 %modern
@@ -35,7 +35,7 @@
 %requires DataProvider >= 3.13
 
 module SftpPoller {
-    version = "1.9";
+    version = "1.10";
     desc = "SftpPoller module";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -76,12 +76,13 @@ module SftpPoller {
             "action_val": EVENT_SFTP_FILE,
             "output_type": SftpPollerFileEventInfoDataType,
             "options": DataProviderActionCatalog::getActionOptionFromFields(
-                SftpPollerDataProviderBase::ConstructorOptions{"mask",} - ("url"), {
+                SftpPollerDataProviderBase::ConstructorOptions{"mask",}, {
                     "preselected": True,
                     "required": True,
                 },
             ) + DataProviderActionCatalog::getActionOptionFromFields(
-                SftpPollerDataProviderBase::ConstructorOptions - ("mask", "url")
+                # the connection owns the server, directory, login, key and host key checks (qore#10390)
+                SftpPollerDataProviderBase::ConstructorOptions - "mask" - SubtypeTargetOptions
             ),
         });
     };
@@ -164,6 +165,13 @@ poller.waitStop();
 */
 
 /** @page sftppollerreleasenotes SftpPoller Release Notes
+
+    @section sftppollerv1_10 Version 1.10
+    - the \c "sftp-file-event" action ("SFTP file received") no longer offers the connection-owned options listed in
+      @ref SftpPoller::SubtypeTargetOptions "SubtypeTargetOptions" (\c url, \c keyfile, \c known_hosts,
+      \c host_key_policy, \c verify_host_key, \c use_agent and \c expected_host_key), which come from the SFTP
+      connection; all other poller constructor options remain offered
+      (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>)
 
     @section sftppollerv1_9 Version 1.9
     - added the \c max_response_body_size option, a limit for files read into memory; the memory for a file grows
