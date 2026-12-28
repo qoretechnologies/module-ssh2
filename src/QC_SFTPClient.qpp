@@ -76,8 +76,8 @@ hashdecl SftpExchangeSpec {
     //! Absolute private staging directory on the same remote filesystem. Required for publication.
     *string staging_dir;
     //! Agreed collision policy: no-replace or replace.
-    /** With \c openssh-posix, \c no-replace fails with \c SFTP-EXCHANGE-EXISTS if the committed path exists; see
-        @ref ssh2verifiedexchange for file systems without hard links
+    /** With \c openssh-posix, \c no-replace fails with \c SFTP-EXCHANGE-EXISTS if the committed path exists, and is
+        unsupported with \c SFTP-EXCHANGE-NO-LINKS if the server cannot create hard links; see @ref ssh2verifiedexchange
     */
     string collision_policy;
 }

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 %modern
 %prepend-module-path "${SCRIPT_DIR}/../../qlib"
-%requires ssh2
+%requires ssh2 >= 2.3
 %requires QUnit
 %exec-class ExchangeTest
 
@@ -49,13 +49,14 @@ class ExchangeTest inherits QUnit::Test {
         addTestCase("uncertain commit and unsupported endpoint", \uncertain());
         addTestCase("enforced concurrent no-replace", \concurrent());
         addTestCase("no-replace with OpenSSH", \noReplace());
+        addTestCase("no-replace with OpenSSH: a server without hard links", \noHardLinks());
         addTestCase("no-replace with OpenSSH: two publishers", \noReplaceRace());
-        addTestCase("no-replace with OpenSSH: failed and lost renames", \noReplaceFailures());
+        addTestCase("no-replace with OpenSSH: failed and lost requests", \noReplaceFailures());
         addTestCase("a limit of directory entries", \listLimit());
         set_return_value(main());
     }
-    private SFTPClient client() {
-        SFTPClient c(ENV.EXCHANGE_URI);
+    private SFTPClient client(string uri = ENV.EXCHANGE_URI) {
+        SFTPClient c(uri);
         c.setKnownHostsFile(root + "/known_hosts");
         c.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
         c.setUseAgent(False);
@@ -127,6 +128,14 @@ class ExchangeTest inherits QUnit::Test {
         assertEq("failed", stalled.outcome);
         assertEq("prior", ReadOnlyFile::readTextFile(remote));
         fault("");
+        # the server refuses to replace a directory
+        hash<SftpExchangeSpec> over_dir = spec(1);
+        over_dir.remote_path = root + "/directory";
+        mkdir(over_dir.remote_path);
+        hash<SftpExchangeReceipt> refused = c.publishVerified(new BinaryInputStream(<01>), over_dir);
+        assertEq("failed", refused.outcome, sprintf("%y", refused));
+        assertNothing(hlstat(refused.staging_path));
+        assertTrue(is_dir(over_dir.remote_path));
         foreach hash<SftpExchangeSpec> s in (spec(0), spec(2), spec(1, strmul("0", 64))) {
             assertEq("failed", c.publishVerified(new BinaryInputStream(<01>), s).outcome);
         }
@@ -318,10 +327,109 @@ class ExchangeTest inherits QUnit::Test {
         assertEq("confirmed", c.acquireVerified(s, local).outcome);
         assertEq("xyz", ReadOnlyFile::readTextFile(local));
 
-        # the ordinary rename needs no extension of the server
-        fault("no-extension");
-        assertEq("confirmed", client().publishVerified(new BinaryInputStream(<01>), newSpec("ordinary", 1)).outcome);
+    }
+
+    # a server that cannot create hard links could replace a file, so it is refused
+    private noHardLinks() {
+        # without the extension nothing is written, and the input is not read
+        foreach string mode in ("no-extension", "no-hardlink") {
+            fault(mode);
+            hash<SftpExchangeSpec> s = newSpec(mode, 1);
+            hash<SftpExchangeReceipt> r = client().publishVerified(new GeneratedInput(1, nothing sub() {
+                throw "UNEXPECTED-READ";
+            }), s);
+            assertEq(("unsupported", "SFTP-EXCHANGE-NO-LINKS"), (r.outcome, r.error), sprintf("%s: %y", mode, r));
+            assertNothing(hlstat(s.remote_path), mode);
+            assertNothing(hlstat(r.staging_path), mode);
+        }
+
+        # a server that allows one channel for each connection
         fault("");
+        hash<SftpExchangeSpec> single = newSpec("single", 1);
+        SFTPClient one = client(ENV.EXCHANGE_SINGLE_URI);
+        hash<SftpExchangeReceipt> refused = one.publishVerified(new GeneratedInput(1, nothing sub() {
+            throw "UNEXPECTED-READ";
+        }), single);
+        assertEq(("unsupported", "SFTP-EXCHANGE-NO-LINKS"), (refused.outcome, refused.error),
+            sprintf("%y", refused));
+        assertRegex("second channel", refused.detail);
+        assertNothing(hlstat(single.remote_path));
+        assertNothing(hlstat(refused.staging_path));
+        # the client works as before
+        single.collision_policy = "replace";
+        assertEq("confirmed", one.publishVerified(new BinaryInputStream(<01>), single).outcome);
+
+        # the other policy does not need it
+        fault("no-hardlink");
+        hash<SftpExchangeSpec> s = newSpec("replaced", 1);
+        s.collision_policy = "replace";
+        assertEq("confirmed", client().publishVerified(new BinaryInputStream(<01>), s).outcome);
+
+        # a file system without hard links: no permission, failure, operation not supported
+        foreach int status in (3, 4, 8) {
+            fault("no-links-" + status);
+            string msg = "status " + status;
+            s = newSpec("no-links-" + status, 1);
+            hash<SftpExchangeReceipt> r = client().publishVerified(new BinaryInputStream(<01>), s);
+            assertEq(("unsupported", "SFTP-EXCHANGE-NO-LINKS"), (r.outcome, r.error), sprintf("%s: %y", msg, r));
+            assertNothing(hlstat(s.remote_path), msg);
+            assertNothing(hlstat(r.staging_path), msg);
+            assertNothing(hlstat(r.staging_path + ".link"), msg);
+
+            # an existing file, and a link without a target, are reported as such
+            symlink(root + "/in/nowhere", s.remote_path);
+            assertExists(client().publishVerified(new BinaryInputStream(<01>), s), msg);
+            assertEq(root + "/in/nowhere", readlink(s.remote_path), msg);
+        }
+
+        # two publishers of one name: none of them succeeds
+        fault("no-links-3");
+        s = newSpec("no-links-race", 1);
+        map assertEq("unsupported", $1.outcome, sprintf("%y", $1)), publishTogether(s).values();
+        assertNothing(hlstat(s.remote_path));
+        fault("");
+
+        # a directory where this client may not create files is no missing hard link
+        s = newSpec("closed/file", 1);
+        mkdir(root + "/in/closed", 0555);
+        on_exit chmod(root + "/in/closed", 0755);
+        hash<SftpExchangeReceipt> r = client().publishVerified(new BinaryInputStream(<01>), s);
+        assertEq(("failed", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%y", r));
+        assertRegex("SFTP 3", r.detail);
+        assertNothing(hlstat(r.staging_path));
+        assertNothing(hlstat(r.staging_path + ".link"));
+    }
+
+    # publishes files of 1 and 2 bytes with the same name at the same time; returns the receipts by size
+    private hash<string, hash<SftpExchangeReceipt>> publishTogether(hash<SftpExchangeSpec> s) {
+        Counter ready(2);
+        Counter done(2);
+        hash<string, hash<SftpExchangeReceipt>> results;
+        Mutex lck();
+        foreach int size in (1, 2) {
+            # each thread has its own variables
+            hash<SftpExchangeSpec> mine = s;
+            mine.length = size;
+            background sub() {
+                on_exit done.dec();
+                bool waited;
+                # a publisher that fails before that does not keep the other one waiting
+                on_exit if (!waited) {
+                    ready.dec();
+                }
+                # both have written their stage before one of them ends it
+                GeneratedInput input(mine.length, nothing sub() {
+                    waited = True;
+                    ready.dec();
+                    ready.waitForZero();
+                });
+                hash<SftpExchangeReceipt> r = client().publishVerified(input, mine);
+                AutoLock al(lck);
+                results{mine.length} = r;
+            }();
+        }
+        done.waitForZero();
+        return results;
     }
 
     private noReplaceRace() {
@@ -332,33 +440,7 @@ class ExchangeTest inherits QUnit::Test {
         list<string> before = stages.listFiles();
         for (int round = 0; round < 10; ++round) {
             hash<SftpExchangeSpec> s = newSpec("race-" + round, 1);
-            Counter ready(2);
-            Counter done(2);
-            hash<string, hash<SftpExchangeReceipt>> results;
-            Mutex lck();
-            foreach int size in (1, 2) {
-                # each thread has its own variables
-                hash<SftpExchangeSpec> mine = s;
-                mine.length = size;
-                background sub() {
-                    on_exit done.dec();
-                    bool waited;
-                    # a publisher that fails before that does not keep the other one waiting
-                    on_exit if (!waited) {
-                        ready.dec();
-                    }
-                    # both have written their stage before one of them ends it
-                    GeneratedInput input(mine.length, nothing sub() {
-                        waited = True;
-                        ready.dec();
-                        ready.waitForZero();
-                    });
-                    hash<SftpExchangeReceipt> r = client().publishVerified(input, mine);
-                    AutoLock al(lck);
-                    results{mine.length} = r;
-                }();
-            }
-            done.waitForZero();
+            hash<string, hash<SftpExchangeReceipt>> results = publishTogether(s);
             list<hash<SftpExchangeReceipt>> won = select results.values(), $1.outcome == "confirmed";
             assertEq(1, won.size(), sprintf("%d: %y", round, results));
             assertExists((select results.values(), $1.outcome != "confirmed")[0], "race " + round);
@@ -368,17 +450,18 @@ class ExchangeTest inherits QUnit::Test {
     }
 
     private noReplaceFailures() {
-        # a rename that fails for another reason, also if the connection ends while the final path is checked
-        foreach string mode in ("rename-error", "rename-error-drop") {
+        # a link that fails for another reason, also if the connection ends while the final path is checked
+        foreach string mode in ("link-error", "link-error-drop") {
             fault(mode);
             hash<SftpExchangeSpec> s = newSpec(mode, 1);
             hash<SftpExchangeReceipt> r = connected().publishVerified(new BinaryInputStream(<01>), s,
-                mode == "rename-error" ? 60s : 5s);
+                mode == "link-error" ? 60s : 5s);
             assertEq(("failed", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%s: %y", mode, r));
             assertRegex("SFTP 4", r.detail, mode);
             assertNothing(hlstat(s.remote_path), mode);
-            if (mode == "rename-error") {
+            if (mode == "link-error") {
                 assertNothing(hlstat(r.staging_path), mode);
+                assertNothing(hlstat(r.staging_path + ".link"), mode);
             }
         }
         fault("");
@@ -387,18 +470,33 @@ class ExchangeTest inherits QUnit::Test {
         assertEq(("failed", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%y", r));
         assertNothing(hlstat(r.staging_path));
 
-        # no answer to the rename, as the subsystem or the connection ends: the file can be there or not
-        # {fault, the file is there, the error}
-        foreach list<auto> i in (("drop-rename", True, "SFTPCLIENT-TIMEOUT"),
-                ("lose-rename", False, "SFTPCLIENT-TIMEOUT"), ("kill-rename", True, "SFTP-EXCHANGE-IO")) {
+        # no answer to the request, as the channel or the connection ends, or a wrong one: the file can be there or not
+        # {fault, the file is there}
+        foreach list<auto> i in (("drop-link", True), ("lose-link", False), ("kill-link", True),
+                ("bad-reply", True), ("lost-link-6", True), ("lost-link-7", True)) {
             fault(i[0]);
             s = newSpec(i[0], 1);
-            r = connected().publishVerified(new BinaryInputStream(<01>), s, i[0] == "kill-rename" ? 60s : 5s);
-            assertEq(("indeterminate", i[2]), (r.outcome, r.error), sprintf("%s: %y", i[0], r));
+            r = connected().publishVerified(new BinaryInputStream(<01>), s);
+            assertEq(("indeterminate", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%s: %y", i[0], r));
             assertEq(i[1], is_file(s.remote_path), i[0]);
-            assertEq(!i[1], is_file(r.staging_path), i[0]);
+            assertTrue(is_file(r.staging_path), i[0]);
         }
+
+        # the file is published when the connection breaks at the removal of the stage
+        fault("kill-remove");
+        s = newSpec("kill-remove", 1);
+        r = client().publishVerified(new BinaryInputStream(<01>), s);
+        assertEq(("confirmed", NOTHING), (r.outcome, r.error), sprintf("%y", r));
+        assertEq(<01>, ReadOnlyFile::readBinaryFile(s.remote_path));
+        assertTrue(is_file(r.staging_path));
         fault("");
+
+        # after a failure, and after a success, the same client publishes again
+        SFTPClient c = client();
+        assertExists(c.publishVerified(new BinaryInputStream(<01>), s), "again");
+        # two channels each, together more than the server allows at the same time (10)
+        map assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), newSpec("again-" + $1, 1)).outcome,
+            "again " + $1), xrange(0, 6);
     }
 
     private listLimit() {

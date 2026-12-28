@@ -41,6 +41,10 @@ def string(data):
     return data[4:4 + size], data[4 + size:]
 
 
+def hardlink(request):
+    return request[0] == 200 and string(request[5:])[0] == b"hardlink@openssh.com"
+
+
 def forward(server, req):
     send(server.stdin, req)
     return packet(server.stdout)
@@ -83,21 +87,37 @@ def serve(server):
                 reply = status(request, 0)
             except FileExistsError:
                 reply = status(request, 4)
-        elif operation == 18 and fault == "lose-rename":
-            # the connection ends before the server gets the request
+        elif hardlink(request) and fault == "lose-link":
+            # the channel ends before the server gets the request
             return
-        elif operation == 18 and fault == "drop-rename":
-            # the connection ends after the server has renamed the file
+        elif hardlink(request) and fault == "drop-link":
+            # the channel ends after the server has created the link
             forward(server, request)
             return
-        elif operation == 18 and fault == "kill-rename":
-            # the server has renamed the file, then the whole connection breaks
+        elif hardlink(request) and fault == "kill-link":
+            # the server has created the link, then the whole connection breaks before the answer
             forward(server, request)
             kill_connection()
             return
-        elif operation == 18 and fault in ("rename-error", "rename-error-drop"):
+        elif hardlink(request) and fault.startswith("lost-link-"):
+            # the server creates the link, but reports that it has lost a connection of its own
+            forward(server, request)
+            reply = status(request, int(fault[10:]))
+        elif hardlink(request) and fault == "bad-reply":
+            # an answer to another request
+            forward(server, request)
+            reply = status(b"\0\xff\xff\xff\xff", 0)
+        elif hardlink(request) and fault.startswith("no-links-"):
+            # a file system without hard links; an existing name is reported first
+            target, _ = string(string(string(request[5:])[1])[1])
+            reply = status(request, 4 if os.path.lexists(target) else int(fault[9:]))
+        elif hardlink(request) and fault in ("link-error", "link-error-drop") and not request.endswith(b".link"):
             reply = status(request, 4)
-        elif operation == 7 and fault == "rename-error-drop":
+        elif operation == 13 and fault == "kill-remove":
+            # the whole connection breaks when the client removes the stage
+            kill_connection()
+            return
+        elif operation == 7 and fault == "link-error-drop":
             # the connection ends when the client looks at the final path
             return
         elif operation == 6 and fault == "write-error":
@@ -111,6 +131,8 @@ def serve(server):
                          + struct.pack(">III", 0, 4, 0o100600))
             elif operation == 1 and fault == "no-extension":
                 reply = reply[:5]
+            elif operation == 1 and fault == "no-hardlink":
+                reply = reply.replace(b"hardlink@", b"hardlinx@")
             elif operation == 4 and fault == "stall-close":
                 # Wait for the client to abandon the transport after the missing acknowledgement.
                 sys.stdin.buffer.read()

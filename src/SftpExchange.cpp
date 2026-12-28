@@ -7,6 +7,7 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <array>
+#include <cassert>
 #include <climits>
 #include <memory>
 
@@ -133,6 +134,219 @@ QoreListNode* SFTPClient::listExchangeDirectory(const QoreStringNode* path, cons
     }
     return sftpListFullUnlocked(dir.c_str(), static_cast<int>(timeout), max_entries, xsink);
 }
+
+// Creates hard links on an OpenSSH server with its extension hardlink@openssh.com
+/*  A link is never created over an existing name, and the server has no other way for file systems without hard links.
+    The ordinary rename has one: it looks for the name and then renames, so two publishers can replace each other's
+    file. libssh2 has no function for the extension, so the requests are sent on an SFTP channel of their own.
+
+    The lock of the client is held as long as an object lives, and the session is in non-blocking mode. A wait that
+    fails, here or in another request of the client, disconnects the client: then the session is freed, and the channel
+    with it.
+*/
+class SftpHardLink {
+public:
+    // the status of a request that the server has answered
+    static constexpr uint32_t NoStatus = 0xffffffff;
+
+    SftpHardLink(SFTPClient& client, int timeout, ExceptionSink& err) : client(client), timeout(timeout), err(err) {
+    }
+
+    ~SftpHardLink() {
+        // an error of the close does not change the result of the requests
+        ExceptionSink close_err;
+        while (channel && client.ssh_session && libssh2_channel_free(channel) == LIBSSH2_ERROR_EAGAIN) {
+            wait(close_err);
+        }
+        close_err.clear();
+    }
+
+    SftpHardLink(const SftpHardLink&) = delete;
+    SftpHardLink& operator=(const SftpHardLink&) = delete;
+
+    // Opens the channel; returns false with an exception if that fails. unsupported() tells if the server refuses it or
+    // does not have the extension.
+    bool open() {
+        while (!(channel = libssh2_channel_open_session(client.ssh_session))) {
+            int rc = libssh2_session_last_errno(client.ssh_session);
+            if (rc != LIBSSH2_ERROR_EAGAIN) {
+                return rc == LIBSSH2_ERROR_CHANNEL_FAILURE ? refuse("the server allows no second channel")
+                    : fail("open", rc);
+            }
+            if (!wait(err)) {
+                return false;
+            }
+        }
+        int rc;
+        while ((rc = libssh2_channel_subsystem(channel, "sftp")) == LIBSSH2_ERROR_EAGAIN) {
+            if (!wait(err)) {
+                return false;
+            }
+        }
+        if (rc) {
+            return fail("subsystem", rc);
+        }
+        std::string request(1, static_cast<char>(Init));
+        number(request, 3);
+        std::string reply;
+        if (!send(request) || !receive(reply)) {
+            return false;
+        }
+        size_t pos = 1;
+        uint32_t version;
+        if (reply[0] != static_cast<char>(Version) || !number(reply, pos, version) || version != 3) {
+            return fail("version", 0);
+        }
+        std::string name, data;
+        while (pos < reply.size()) {
+            if (!text(reply, pos, name) || !text(reply, pos, data)) {
+                return fail("version", 0);
+            }
+            if (name == Extension && data == "1") {
+                return true;
+            }
+        }
+        return refuse("the server does not have the extension hardlink@openssh.com");
+    }
+
+    // Creates a link; returns the SFTP status of the server's answer, or NoStatus with an exception if there is none;
+    // then the link can be there or not
+    uint32_t link(const std::string& existing, const std::string& created) {
+        assert(channel && client.ssh_session);
+        std::string request(1, static_cast<char>(Extended));
+        number(request, ++id);
+        for (const std::string& s : {std::string(Extension), existing, created}) {
+            number(request, static_cast<uint32_t>(s.size()));
+            request += s;
+        }
+        std::string reply;
+        if (!send(request) || !receive(reply)) {
+            return NoStatus;
+        }
+        size_t pos = 1;
+        uint32_t reply_id, status;
+        if (reply[0] != static_cast<char>(Status) || !number(reply, pos, reply_id) || reply_id != id
+                || !number(reply, pos, status) || status == NoStatus) {
+            fail("reply", 0);
+            return NoStatus;
+        }
+        return status;
+    }
+
+    // true if the server cannot create hard links for this client
+    bool unsupported() const {
+        return is_unsupported;
+    }
+
+private:
+    enum Type : unsigned char { Init = 1, Version = 2, Status = 101, Extended = 200 };
+    static constexpr const char* Extension = "hardlink@openssh.com";
+    // OpenSSH's own limit
+    static constexpr uint32_t MaxPacket = 256 * 1024;
+
+    SFTPClient& client;
+    const int timeout;
+    ExceptionSink& err;
+    LIBSSH2_CHANNEL* channel = nullptr;
+    uint32_t id = 0;
+    bool is_unsupported = false;
+
+    // returns false with an exception if the wait failed; the client is disconnected then
+    bool wait(ExceptionSink& xsink) {
+        return !client.waitSocketUnlocked(&xsink, "SFTPCLIENT-TIMEOUT", "SFTP-EXCHANGE-IO", "SFTP exchange", timeout);
+    }
+
+    bool refuse(const char* why) {
+        is_unsupported = true;
+        err.raiseException("SFTP-EXCHANGE-NO-LINKS", "the server cannot protect an existing file from being "
+            "replaced: %s", why);
+        return false;
+    }
+
+    bool fail(const char* operation, int rc) {
+        err.raiseException("SFTP-EXCHANGE-IO", "hard link channel: %s failed (libssh2 %d)", operation, rc);
+        return false;
+    }
+
+    static void number(std::string& to, uint32_t n) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            to += static_cast<char>(n >> shift & 0xff);
+        }
+    }
+
+    // reads a number at the position and moves it; returns false if the packet ends before
+    static bool number(const std::string& from, size_t& pos, uint32_t& n) {
+        if (from.size() - pos < 4) {
+            return false;
+        }
+        n = 0;
+        for (int i = 0; i < 4; ++i) {
+            n = n << 8 | static_cast<unsigned char>(from[pos++]);
+        }
+        return true;
+    }
+
+    static bool text(const std::string& from, size_t& pos, std::string& s) {
+        uint32_t size;
+        if (!number(from, pos, size) || from.size() - pos < size) {
+            return false;
+        }
+        s.assign(from, pos, size);
+        pos += size;
+        return true;
+    }
+
+    bool send(const std::string& body) {
+        std::string packet;
+        number(packet, static_cast<uint32_t>(body.size()));
+        packet += body;
+        for (size_t offset = 0; offset < packet.size(); ) {
+            auto rc = libssh2_channel_write(channel, packet.data() + offset, packet.size() - offset);
+            if (rc == LIBSSH2_ERROR_EAGAIN || !rc) {
+                if (!wait(err)) {
+                    return false;
+                }
+            } else if (rc < 0) {
+                return fail("write", static_cast<int>(rc));
+            } else {
+                offset += rc;
+            }
+        }
+        return true;
+    }
+
+    // reads one packet with at least its type
+    bool receive(std::string& body) {
+        std::string header(4, '\0');
+        if (!read(header)) {
+            return false;
+        }
+        size_t pos = 0;
+        uint32_t size;
+        number(header, pos, size);
+        if (!size || size > MaxPacket) {
+            return fail("read", 0);
+        }
+        body.assign(size, '\0');
+        return read(body);
+    }
+
+    bool read(std::string& to) {
+        for (size_t offset = 0; offset < to.size(); ) {
+            auto rc = libssh2_channel_read(channel, &to[offset], to.size() - offset);
+            if (rc == LIBSSH2_ERROR_EAGAIN || (!rc && !libssh2_channel_eof(channel))) {
+                if (!wait(err)) {
+                    return false;
+                }
+            } else if (rc <= 0) {
+                return fail("read", static_cast<int>(rc));
+            } else {
+                offset += rc;
+            }
+        }
+        return true;
+    }
+};
 
 class SftpExchange {
 public:
@@ -346,7 +560,88 @@ private:
         return exists;
     }
 
+    // true if the server decides with a hard link which publisher gets the name
+    bool useLink() const {
+        return profile == "openssh-posix" && policy == "no-replace";
+    }
+
+    void removeFile(const std::string& path) {
+        ExceptionSink cleanup_err;
+        QSftpHelper cleanup_handle(&client, "SFTP-EXCHANGE-CLEANUP", "remove stage", timeout, &cleanup_err);
+        while (client.sftp_session
+                && libssh2_sftp_unlink(client.sftp_session, path.c_str()) == LIBSSH2_ERROR_EAGAIN) {
+            if (cleanup_handle.waitSocket()) {
+                break;
+            }
+        }
+        cleanup_err.clear();
+    }
+
+    // Publishes the stage with a hard link. Returns true if the stage is to be removed: that is after each answer of
+    // the server, but not if it is not known whether the link is there.
+    bool publishLink() {
+        SftpHardLink link(client, timeout, err);
+        if (!link.open()) {
+            if (link.unsupported()) {
+                outcome = "unsupported";
+            }
+            // the link was not asked for
+            return true;
+        }
+        outcome = "indeterminate";
+        uint32_t status = link.link(stage, remote);
+        if (status == SftpHardLink::NoStatus) {
+            return false;
+        }
+        if (status == LIBSSH2_FX_OK) {
+            outcome = "confirmed";
+            return true;
+        }
+        if (status == LIBSSH2_FX_NO_CONNECTION || status == LIBSSH2_FX_CONNECTION_LOST) {
+            // the server itself does not know the result
+            err.raiseException("SFTP-EXCHANGE-IO", "commit failed (SFTP %u)", status);
+            return false;
+        }
+        outcome = "failed";
+        // SFTP v3 has no status for an existing file: OpenSSH reports a general failure
+        if (status == LIBSSH2_FX_FAILURE && targetExists()) {
+            err.raiseException("SFTP-EXCHANGE-EXISTS", "'%s' exists already and was not replaced", remote.c_str());
+            return true;
+        }
+        // A file system without hard links is reported in several ways, one of them is a missing permission. In the
+        // staging directory this client may create files, so if a link is refused there too, there are no hard links.
+        if (client.sftp_session && status != LIBSSH2_FX_NO_SUCH_FILE) {
+            std::string probe = stage + ".link";
+            uint32_t probe_status = status == LIBSSH2_FX_OP_UNSUPPORTED ? status : link.link(stage, probe);
+            if (probe_status == SftpHardLink::NoStatus) {
+                // this error is raised already; the answer to the publication is known
+                return true;
+            }
+            if (probe_status == LIBSSH2_FX_OK) {
+                removeFile(probe);
+            } else {
+                outcome = "unsupported";
+                err.raiseException("SFTP-EXCHANGE-NO-LINKS", "the server cannot protect an existing file from being "
+                    "replaced: its file system has no hard links (SFTP %u)", probe_status);
+                return true;
+            }
+        }
+        err.raiseException("SFTP-EXCHANGE-IO", "commit failed (SFTP %u)", status);
+        return true;
+    }
+
     void publish() {
+        if (useLink()) {
+            // a server that cannot protect an existing file is refused before anything is written; the channel is
+            // closed again, as the code of the input stream can take long and can disconnect the client
+            SftpHardLink link(client, timeout, err);
+            if (!link.open()) {
+                if (link.unsupported()) {
+                    outcome = "unsupported";
+                }
+                return;
+            }
+        }
         if (!open(stage, LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_EXCL)) {
             return;
         }
@@ -355,14 +650,7 @@ private:
         ScopeGuard cleanup = MakeGuard([&]() {
             handle.tryClose();
             if (owned && client.sftp_session) {
-                ExceptionSink cleanup_err;
-                QSftpHelper cleanup_handle(&client, "SFTP-EXCHANGE-CLEANUP", "remove stage", timeout, &cleanup_err);
-                while (libssh2_sftp_unlink(client.sftp_session, stage.c_str()) == LIBSSH2_ERROR_EAGAIN) {
-                    if (cleanup_handle.waitSocket()) {
-                        break;
-                    }
-                }
-                cleanup_err.clear();
+                removeFile(stage);
             }
         });
         std::array<char, 32768> buf;
@@ -414,6 +702,10 @@ private:
         if (err || !close() || !verify()) {
             return;
         }
+        if (useLink()) {
+            owned = publishLink();
+            return;
+        }
         owned = false;
         outcome = "indeterminate";
         int rc;
@@ -444,15 +736,8 @@ private:
                 && status != LIBSSH2_FX_CONNECTION_LOST && status != LIBSSH2_FX_NO_CONNECTION) {
             outcome = "failed";
             owned = true;
-            // SFTP v3 has no status for an existing file: OpenSSH reports a general failure
-            if (profile == "openssh-posix" && policy == "no-replace" && status == LIBSSH2_FX_FAILURE
-                    && targetExists()) {
-                err.raiseException("SFTP-EXCHANGE-EXISTS", "'%s' exists already and was not replaced",
-                    remote.c_str());
-                return;
-            }
         }
-        err.raiseException("SFTP-EXCHANGE-IO", "commit failed (libssh2 %d, SFTP %lu)", rc, status);
+        protocolError("commit", rc);
     }
 
     void acquire() {

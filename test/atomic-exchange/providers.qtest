@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 %modern
 %prepend-module-path "${SCRIPT_DIR}/../../qlib"
-%requires ssh2
+%requires ssh2 >= 2.3
 %requires SftpClientDataProvider
 %requires SftpPoller
 %requires QUnit

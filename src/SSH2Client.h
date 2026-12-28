@@ -201,6 +201,7 @@ class SSH2Client : public AbstractPollableIoObjectBase {
     friend class BlockingHelper;
     friend class SFTPClient;
     friend class SftpExchange;
+    friend class SftpHardLink;
     friend class SftpPollOperationPriv;
 
 private:

@@ -27,11 +27,11 @@
 %modern
 
 %requires(reexport) DataProvider
-%requires(reexport) ssh2 >= 2.1
+%requires(reexport) ssh2 >= 2.3
 %requires FileLocationHandler >= 3.12
 
 module SftpClientDataProvider {
-    version = "2.1";
+    version = "2.2";
     desc = "user module providing a data provider API for SFTP servers";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -231,6 +231,12 @@ module SftpClientDataProvider {
 
 /** @page sftpclientdataproviderreleasenotes SftpClientDataProvider Release Notes
 
+    @section sftpclientdataprovider_v2_2 SftpClientDataProvider v2.2
+    - the publish-verified action accepts the \c no-replace collision policy with the \c openssh-posix profile
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
+    - the list provider accepts \c max_entries, the most entries that the directory may have
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
+
     @section sftpclientdataprovider_v2_1 SftpClientDataProvider v2.1
     - added the \c expected_host_key constructor option, which pins the provider's client to one SSH host key (see
       @ref Qore::SSH2::SSH2Base::setExpectedHostKey() "SSH2Base::setExpectedHostKey()"; <a href="https://github.com/qoretechnologies/module-ssh2/issues/135">issue 135</a>)
@@ -241,10 +247,6 @@ module SftpClientDataProvider {
       location with any option is refused if the code is restricted from the file system or the network
       (<a href="https://github.com/qoretechnologies/module-ssh2/issues/128">issue 128</a>)
     - Added publish-verified and acquire-verified actions with typed commit receipts.
-    - the publish-verified action accepts the \c no-replace collision policy with the \c openssh-posix profile
-      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
-    - the list provider accepts \c max_entries, the most entries that the directory may have
-      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>)
     - added host-key verification constructor options: \c known_hosts, \c host_key_policy,
       \c verify_host_key, \c use_agent, and \c keepalive_interval
     - corrected the source-owned provider presentation catalog so it contains the SFTP client actions without

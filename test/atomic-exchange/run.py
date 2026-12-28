@@ -38,12 +38,17 @@ def run(args):
                                      Path("/usr/libexec/sftp-server"))
                     if path.is_file())
         user = pwd.getpwuid(os.getuid()).pw_name
-        with socket.socket() as sock:
+        with socket.socket() as sock, socket.socket() as single_sock:
             sock.bind(("127.0.0.1", 0))
+            single_sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+            # connections to this port can have one channel only
+            single_port = single_sock.getsockname()[1]
         config = root / "sshd.conf"
+        # with SHLVL, bash does not read the .bashrc of the user for each channel, which can take longer than the test
         config.write_text(f"""ListenAddress 127.0.0.1
 Port {port}
+Port {single_port}
 HostKey {root}/host
 PidFile {root}/pid
 AuthorizedKeysFile {root}/client.pub
@@ -53,14 +58,19 @@ UsePAM yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AllowUsers {user}
+SetEnv SHLVL=2
 Subsystem sftp "{sys.executable}" "{HERE}/subsystem.py" "{root}" "{sftp}"
+Match LocalPort {single_port}
+    MaxSessions 1
 """)
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
         pub = (root / "host.pub").read_text().split()
-        (root / "known_hosts").write_text(f"[127.0.0.1]:{port} {pub[0]} {pub[1]}\n")
+        (root / "known_hosts").write_text("".join(f"[127.0.0.1]:{p} {pub[0]} {pub[1]}\n"
+                                                    for p in (port, single_port)))
         env = dict(os.environ, QORE_MODULE_DIR=os.pathsep.join((str(REPO / "qlib"), str(args.build.resolve()),
                        os.getenv("QORE_MODULE_DIR", ""))).rstrip(os.pathsep),
                    EXCHANGE_ROOT=tmp, EXCHANGE_URI=f"{user}@127.0.0.1:{port}",
+                   EXCHANGE_SINGLE_URI=f"{user}@127.0.0.1:{single_port}",
                    EXCHANGE_PIN=hashlib.sha256(base64.b64decode(pub[1])).hexdigest())
         api = subprocess.check_output(["qore", "--latest-module-api"], text=True).strip()
         native = args.build.resolve() / f"ssh2-api-{api}.qmod"

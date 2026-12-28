@@ -62,15 +62,20 @@ binary data = op.getOutput();@endcode
       Configure a filesystem with atomic rename and a committed directory whose writers follow the partner agreement.
       Read-only acquisition checks the producer digest supplied by a committed manifest or a trusted equivalent.
       The operator qualifies how the producer publishes on this endpoint.
-    - <tt>no-replace</tt> with <tt>openssh-posix</tt> uses the ordinary SFTP v3 rename. OpenSSH then creates a hard link
-      with the committed name and removes the staged name, so that of several publishers with the same name exactly one
-      succeeds, and an existing file or link stays as it is. The others get the outcome <tt>failed</tt> with the error
-      <tt>SFTP-EXCHANGE-EXISTS</tt>, and their stages are removed. On a filesystem without hard links OpenSSH checks for
-      the name and renames after that: a file that another account or client creates between the two steps is then
-      replaced, so that two publishers can both get <tt>confirmed</tt>, and a symbolic link without a target is always
-      replaced. Use a filesystem with hard links, or make sure that there is only one publisher for a name. The policy
-      applies to the files that this client publishes; the server lets others replace them later, so acquisition from
-      this profile always needs the producer digest.
+    - <tt>no-replace</tt> with <tt>openssh-posix</tt> uses the version 1 <tt>hardlink\@openssh.com</tt>
+      extension: the committed name becomes a hard link to the stage, and then the staged name is removed. A link is never
+      created over an existing name, so of several publishers with the same name exactly one succeeds, and an existing
+      file or link stays as it is. The others get the outcome <tt>failed</tt> with the error
+      <tt>SFTP-EXCHANGE-EXISTS</tt>, and their stages are removed. This error says that the name is taken, not by whom:
+      after an <tt>indeterminate</tt> outcome it can be the caller's own file, so compare the length and the digest.
+      The requests use a second SFTP channel of the same connection. If the server refuses that channel (OpenSSH:
+      <tt>MaxSessions 1</tt>) or does not have the extension, the outcome is <tt>unsupported</tt> with the error
+      <tt>SFTP-EXCHANGE-NO-LINKS</tt> before anything is written. If the filesystem has no hard links, that is known only
+      after the upload; the outcome and the error are the same, the committed name is not created and the stage is removed.
+      To tell this from other errors, a second link, named like the stage with <tt>.link</tt> at the end, is created in
+      the staging directory and removed. If the connection ends when the stage is to be removed, the outcome is
+      <tt>confirmed</tt> and the staged name can remain. The policy applies to the files that this client publishes; the
+      server lets others replace them later, so acquisition from this profile always needs the producer digest.
     - <tt>hosted-immutable</tt> supports <tt>no-replace</tt> on a dedicated module-ssh listener serving
       <tt>SftpServerDataProvider::StagedSftpExchange</tt>. Configure the listener's SSH identification
       <tt>banner</tt> as <tt>QoreStagedSFTP_1</tt> only for accounts bound to that backend. Verify its host key
@@ -108,7 +113,8 @@ binary data = op.getOutput();@endcode
     spec.collision_policy = "no-replace";
     sent = client.publishVerified(new BinaryInputStream(binary("abc")), spec);
     if (sent.error == "SFTP-EXCHANGE-EXISTS") {
-        printf("%s was published before\n", spec.remote_path);
+        # by this or another publisher: compare the digest before a file is taken as delivered
+        printf("%s exists already\n", spec.remote_path);
     }
     @endcode
     A producer can pass a FileInputStream directly. The provider actions accept a local filename. For multipart
@@ -139,7 +145,7 @@ binary data = op.getOutput();@endcode
 
     @par Qualification
     From the module checkout run <tt>python3 test/atomic-exchange/run.py --build build-debug</tt>. The fixture creates
-    a loopback OpenSSH listener with temporary keys and controls close, read and rename replies. Add the companion
-    module's <tt>qlib</tt> and native build directory to <tt>QORE_MODULE_DIR</tt> to include the SQLite-backed
+    a loopback OpenSSH listener with temporary keys and controls the replies to close, read, rename and hard link
+    requests. Add the companion module's <tt>qlib</tt> and native build directory to <tt>QORE_MODULE_DIR</tt> to include the SQLite-backed
     hosted listener. Pass <tt>--valgrind</tt> for native memory checks.
 */

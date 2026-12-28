@@ -133,6 +133,7 @@ class SFTPClient : public SSH2Client {
 
     friend class QSftpHelper;
     friend class SftpExchange;
+    friend class SftpHardLink;
     // Protected by m: the handles of the operations whose stream callbacks run with m released (get(), put() and
     // the upload of an exchange).  A callback, or another thread while it runs, can disconnect the session: a
     // disconnect closes these handles while the session is still there, and each operation fails when its callback
