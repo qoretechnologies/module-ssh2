@@ -110,6 +110,8 @@ class SftpHostKeyPinTest inherits QUnit::Test {
         addTestCase("a poller with another pin", \pollerMismatchTest());
         addTestCase("a poller that connects again", \pollerReconnectTest());
         addTestCase("a poller's new client", \pollerNewClientTest());
+        addTestCase("a poller with a commit profile", \pollerCommitProfileTest());
+        addTestCase("a client with a pin of its own", \pollerClientPinTest());
         addTestCase("a malformed host_key_sha256 option", \malformedOptionTest());
         addTestCase("the login of a poller's new client", \pollerNewLoginTest());
         set_return_value(main());
@@ -497,6 +499,86 @@ class SftpHostKeyPinTest inherits QUnit::Test {
         poller.takeClient();
         poller.runOnce();
         assertEq(2, poller.events.size());
+    }
+
+    # the exchanges of a commit profile check the key, but the other calls of the poller connect without one
+    pollerCommitProfileTest() {
+        checkServer();
+        TmpDir tmp("sftp-host-key-pin-");
+        hash<auto> opts = getOptions() + {
+            "commit_profile": "openssh-sha256-name",
+            "path": "/in",
+            "local_dir": tmp.path,
+        };
+        # a client whose login would fail gets the error of the pin, so the key is refused before the login
+        hash<auto> bad_login = {"keyfile": dir.path + "/hk2"};
+        foreach string call in (("stat", "getFile", "getTextFile", "getStoreFile", "rename", "removeFile")) {
+            PinSftpPoller poller(opts + bad_login + {"host_key_sha256": other_pin});
+            assertEq(other_pin, poller.getPin());
+            code c;
+            switch (call) {
+                case "stat": c = sub () { poller.stat("/20-20-a"); }; break;
+                case "getFile": c = sub () { poller.getFile("/20-20-a"); }; break;
+                case "getTextFile": c = sub () { poller.getTextFile("/20-20-a"); }; break;
+                case "getStoreFile": c = sub () { poller.getStoreFile("/20-20-a", tmp.path + "/a"); }; break;
+                case "rename": c = sub () { poller.rename("/20-20-a", "/b"); }; break;
+                case "removeFile": c = sub () { poller.removeFile("/20-20-a"); }; break;
+            }
+            checkMismatch(c, call);
+        }
+        # a client that is given to the poller is checked at once if it is connected
+        SFTPClient sc = getClient();
+        sc.connect(30s);
+        on_exit sc.disconnect();
+        checkMismatch(sub () { new PinSftpPoller(sc, opts + {"host_key_sha256": other_pin}); }, "connected client");
+        # the call works with the right pin, also after the connection was lost
+        setListing("20-20-a");
+        PinSftpPoller poller(opts + {"host_key_sha256": pin});
+        on_exit poller.disconnectClient();
+        assertTrue(exists poller.stat("/20-20-a"));
+        poller.disconnectClient();
+        setServerKey("hk2");
+        checkMismatch(sub () { poller.stat("/20-20-a"); }, "lost connection", other_pin, pin);
+    }
+
+    pollerClientPinTest() {
+        checkServer();
+        TmpDir tmp("sftp-host-key-pin-");
+        hash<auto> plain = getOptions();
+        hash<auto> committed = plain + {
+            "commit_profile": "openssh-sha256-name",
+            "path": "/in",
+            "local_dir": tmp.path,
+        };
+        foreach hash<auto> opts in ((plain, committed)) {
+            # the option only adds a check: it does not replace the client's pin
+            SFTPClient sc = getClient();
+            sc.setHostKeyPin(other_pin);
+            hash<ExceptionInfo> ex = getError(sub () { new PinSftpPoller(sc, opts + {"host_key_sha256": pin}); },
+                "another pin");
+            assertEq("SFTP-EXCHANGE-UNSUPPORTED", ex.err);
+            assertRegex("differs from the \"host_key_sha256\" option", ex.desc);
+            assertEq(other_pin, sc.getHostKeyPin());
+            assertFalse(boolean(sc.connected()));
+            # a poller that gets such a client refuses it too, and keeps its own
+            {
+                PinSftpPoller poller(getClient(), opts + {"host_key_sha256": pin});
+                on_exit poller.disconnectClient();
+                ex = getError(sub () { poller.updateOptions(sc); }, "updateOptions()");
+                assertEq("SFTP-EXCHANGE-UNSUPPORTED", ex.err);
+                assertRegex("differs from the \"host_key_sha256\" option", ex.desc);
+                assertEq(other_pin, sc.getHostKeyPin());
+                assertEq(pin, poller.getPin());
+            }
+            # the same pin, and a poller without the option
+            foreach *string value in ((pin, NOTHING)) {
+                sc = getClient();
+                sc.setHostKeyPin(pin);
+                PinSftpPoller poller(sc, opts + {"host_key_sha256": value});
+                assertEq(pin, poller.getPin());
+                poller.disconnectClient();
+            }
+        }
     }
 
     malformedOptionTest() {
