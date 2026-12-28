@@ -68,8 +68,8 @@
           "message": "使用不可分割檔案傳輸機制"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
-          "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
-          "message": "釘選的 SSH 主機金鑰指紋，以小寫十六進位表示，託管設定檔必填"
+          "source": "The SHA-256 digest of the server's SSH host key as 64 lowercase hexadecimal digits. Every connection must match it, in addition to its own host key checks. It is required for the hosted profile.",
+          "message": "伺服器 SSH 主機金鑰的 SHA-256 摘要，以 64 個小寫十六進位數字表示。每個連線除了通過自身的主機金鑰檢查外，還必須與此值相符。託管設定檔必填。"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.display_name": {
           "source": "Host key SHA-256",

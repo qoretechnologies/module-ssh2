@@ -68,8 +68,8 @@
           "message": "Utilizza un meccanismo di trasferimento file atomico"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
-          "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
-          "message": "Chiave host SSH fissata in esadecimale minuscolo, obbligatoria per il profilo ospitato"
+          "source": "The SHA-256 digest of the server's SSH host key as 64 lowercase hexadecimal digits. Every connection must match it, in addition to its own host key checks. It is required for the hosted profile.",
+          "message": "Il digest SHA-256 della chiave host SSH del server, espresso con 64 cifre esadecimali minuscole. Ogni connessione deve corrispondervi, oltre a superare i propri controlli della chiave host. È obbligatorio per il profilo ospitato."
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.display_name": {
           "source": "Host key SHA-256",

@@ -68,8 +68,8 @@
           "message": "アトミックファイル転送メカニズムを使用する"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
-          "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
-          "message": "固定した SSH ホスト鍵の小文字の 16 進指紋。ホスト型プロファイルでは必須"
+          "source": "The SHA-256 digest of the server's SSH host key as 64 lowercase hexadecimal digits. Every connection must match it, in addition to its own host key checks. It is required for the hosted profile.",
+          "message": "サーバーの SSH ホスト鍵の SHA-256 ダイジェスト（小文字の 16 進数 64 桁）。すべての接続は、接続自体のホスト鍵の検証に加えて、この値と一致する必要があります。ホスト型プロファイルでは必須です。"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.display_name": {
           "source": "Host key SHA-256",

@@ -68,8 +68,8 @@
           "message": "Použít mechanizmus atomického přenosu souborů"
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.desc": {
-          "source": "Pinned SSH host key in lowercase hex, required for the hosted profile",
-          "message": "Připnutý klíč hostitele SSH v hexadecimálním zápisu malými písmeny, povinný pro hostovaný profil"
+          "source": "The SHA-256 digest of the server's SSH host key as 64 lowercase hexadecimal digits. Every connection must match it, in addition to its own host key checks. It is required for the hosted profile.",
+          "message": "Otisk SHA-256 klíče hostitele SSH serveru zapsaný jako 64 hexadecimálních číslic malými písmeny. Musí mu odpovídat každé připojení, a to navíc k jeho vlastním kontrolám klíče hostitele. Pro hostovaný profil je povinný."
         },
         "app.U0ZUUA.action.c2Z0cC1maWxlLWV2ZW50.option.aG9zdF9rZXlfc2hhMjU2.display_name": {
           "source": "Host key SHA-256",
