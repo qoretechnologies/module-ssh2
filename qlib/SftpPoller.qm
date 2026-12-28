@@ -175,6 +175,8 @@ poller.waitStop();
     - a poller that gets a new client, for example because its connection was updated, also takes the client's password,
       host and port as its own, which a subclass can read; it kept the old ones (the password only if the new client has
       one)
+    - a poller keeps a new client until it could connect and change to its directory; if that failed once, the client
+      was dropped, and the poller went on with the old one
 
     @section sftppollerv1_10 Version 1.10
     - the \c "sftp-file-event" action ("SFTP file received") no longer offers the connection-owned options listed in
@@ -491,8 +493,11 @@ public class SftpPoller {
         #! whether or not to skip the file content retrieval in runOnce()
         *bool skip_file_content_retrieval;
 
-        #! For when the client gets updating during polling
-        SFTPClient new_sftp;
+        #! For when the client gets updating during polling; protected by new_sftp_m
+        *SFTPClient new_sftp;
+
+        #! Protects new_sftp, which updateOptions() sets in any thread
+        Mutex new_sftp_m();
     }
 
     #! creates the SftpPoller object from the @ref Qore::SSH2::SFTPClient "SFTPClient" argument and configuration hash argument passed
@@ -1054,6 +1059,7 @@ public class SftpPoller {
             remove keyfile;
         }
 
+        AutoLock al(new_sftp_m);
         new_sftp = sftp;
     }
 
@@ -1649,6 +1655,37 @@ public class SftpPoller {
         map checkRemotePath($1, writable), path;
     }
 
+    #! Sets up the new client that updateOptions() gave, if any
+    /** The new client is kept until its setup succeeds, so that a failed setup is retried after the error delay like
+        any SFTP error (qoretechnologies/qore#10391)
+    */
+    private setupNewConnection() {
+        *SFTPClient nsftp;
+        {
+            AutoLock al(new_sftp_m);
+            nsftp = new_sftp;
+        }
+        if (!nsftp) {
+            return;
+        }
+        logInfo("Continuing polling with an updated SFTP connection");
+        try {
+            setup(nsftp);
+        } catch (hash<ExceptionInfo> ex) {
+            # the retry connects again
+            try {
+                nsftp.disconnect();
+            } catch () {
+            }
+            rethrow;
+        }
+        # updateOptions() may have given another client meanwhile
+        AutoLock al(new_sftp_m);
+        if (new_sftp == nsftp) {
+            remove new_sftp;
+        }
+    }
+
     #! starts the polling operation
     private run() {
         on_exit
@@ -1656,11 +1693,10 @@ public class SftpPoller {
 
         while (runflag) {
             try {
+                # an error before the files are polled (ex: setting up a new connection) is an SFTP error
+                get_files = True;
                 in_event = False;
-                if (new_sftp) {
-                    logInfo("Continuing polling with an updated SFTP connection");
-                    setup(remove new_sftp);
-                }
+                setupNewConnection();
                 runOnce();
                 if (runflag) {
                     sftpSleep(poll_interval);

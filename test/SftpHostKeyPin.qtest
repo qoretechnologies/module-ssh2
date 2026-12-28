@@ -55,7 +55,16 @@ class PinSftpPoller inherits SftpPoller {
 
     #! Does what the polling thread does with a client given to updateOptions()
     takeClient() {
-        setup(remove new_sftp);
+        setupNewConnection();
+    }
+
+    bool usesClient(SFTPClient sc) {
+        return sftp == sc;
+    }
+
+    #! Returns True if a client given to updateOptions() is not in use yet
+    bool hasNewClient() {
+        return exists new_sftp;
     }
 }
 
@@ -114,6 +123,7 @@ class SftpHostKeyPinTest inherits QUnit::Test {
         addTestCase("a client with a pin of its own", \pollerClientPinTest());
         addTestCase("a malformed host_key_sha256 option", \malformedOptionTest());
         addTestCase("the login of a poller's new client", \pollerNewLoginTest());
+        addTestCase("a poller's new client that cannot connect at first", \pollerNewClientRetryTest());
         set_return_value(main());
     }
 
@@ -498,6 +508,47 @@ class SftpHostKeyPinTest inherits QUnit::Test {
         assertEq(login + {"pass": NOTHING}, poller.getLogin());
         poller.takeClient();
         poller.runOnce();
+        assertEq(2, poller.events.size());
+    }
+
+    # the client is kept until its setup succeeds; the polling runs in this thread, and each wait makes the next step
+    pollerNewClientRetryTest() {
+        checkServer();
+        setListing("20-20-a");
+        SFTPClient sc = getClient();
+        int waits = 0;
+        list<bool> state = ();
+        PinSftpPoller poller;
+        poller = new PinSftpPoller(getOptions() + {
+            "host_key_sha256": pin,
+            "poll_interval": 1,
+            "error_delay": 1,
+            "sleep": sub (int secs) {
+                switch (++waits) {
+                    case 1:
+                        # the connection of the new client is lost, and the server has another key for the next one
+                        poller.updateOptions(sc);
+                        sc.disconnect();
+                        setServerKey("hk2");
+                        break;
+                    case 2:
+                        state += (poller.usesClient(sc), poller.hasNewClient());
+                        assertFalse(boolean(sc.connected()));
+                        setServerKey("hk");
+                        break;
+                    case 3:
+                        state += (poller.usesClient(sc), poller.hasNewClient());
+                        poller.stopNoWait();
+                        break;
+                }
+                usleep(1100ms);
+            },
+        });
+        on_exit poller.disconnectClient();
+        poller.startInline();
+        assertEq(3, waits);
+        assertEq((False, True, True, False), state);
+        # one poll with the old client, and one with the new one
         assertEq(2, poller.events.size());
     }
 
