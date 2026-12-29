@@ -1027,6 +1027,9 @@ string SFTPClient::chdir(string path, timeout timeout = 60s) [flags=NAMED_ARGS] 
     If a connection has not yet been established, it is NOT attempted before executing the method.  A connection on
     which the server does not answer in time is closed.
 
+    While a @ref startPollGetFile() "poll operation" is in progress, no request is sent: the method returns
+    @ref True if the SFTP session is there and the server has not closed the connection, as far as this is known.
+
     This variant does not throw exceptions due to I/O errors or timeouts.
 
     @return True if server is responding, False otherwise
@@ -1046,6 +1049,9 @@ bool SFTPClient::isAlive(timeout timeout_ms = 60s) [flags=NAMED_ARGS] {
 
     If a connection has not yet been established, it is NOT attempted before executing the method.  A connection on
     which the server does not answer in time is closed.
+
+    While a @ref startPollGetFile() "poll operation" is in progress, no request is sent: the method returns
+    @ref True if the SFTP session is there and the server has not closed the connection, as far as this is known.
 
     This variant throws exceptions if I/O errors or timeouts are encountered.
 

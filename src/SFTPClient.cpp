@@ -176,7 +176,12 @@ void SFTPClient::deref(ExceptionSink* xsink) {
     }
 }
 
-int SFTPClient::sftpEnsureConnectedUnlocked(int timeout_ms, ExceptionSink* xsink) {
+int SFTPClient::sftpEnsureConnectedUnlocked(const char* meth, int timeout_ms, ExceptionSink* xsink) {
+    // a request between two steps of a poll operation would wait for the answers of the operation as well, and could
+    // close the connection under it
+    if (checkPollOpUnlocked(meth, xsink)) {
+        return -1;
+    }
     if (sftp_session) {
         ExceptionSink probe;
         if (sftpIsAliveUnlocked(timeout_ms, &probe)) {
@@ -241,7 +246,7 @@ QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, int64 max_e
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::list", timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -328,7 +333,7 @@ QoreListNode* SFTPClient::sftpListFull(const char* path, int timeout_ms, int64 m
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::listFull", timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -436,7 +441,7 @@ int SFTPClient::sftpChmod(const char* file, const int mode, int timeout_ms, Exce
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::chmod", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -522,7 +527,7 @@ int SFTPClient::sftpMkdir(const char* dir, const int mode, int timeout_ms, Excep
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::mkdir", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -564,7 +569,7 @@ int SFTPClient::sftpRmdir(const char* dir, int timeout_ms, ExceptionSink* xsink)
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::rmdir", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -600,7 +605,7 @@ int SFTPClient::sftpRename(const char* from, const char* to, int timeout_ms, Exc
     QSftpHelper qh(this, "SFTPCLIENT-RENAME-ERROR", "SFTPClient::rename", timeout_ms, xsink);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::rename", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -634,7 +639,7 @@ int SFTPClient::sftpUnlink(const char* file, int timeout_ms, ExceptionSink* xsin
     QSftpHelper qh(this, "SFTPCLIENT-REMOVEFILE-ERROR", "SFTPClient::removeFile", timeout_ms, xsink);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::removeFile", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -670,7 +675,7 @@ QoreStringNode* SFTPClient::sftpChdir(const char* nwd, int timeout_ms, Exception
     QSftpHelper qh(this, "SFTPCLIENT-CHDIR-ERROR", "SFTPClient::chdir", timeout_ms, xsink);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::chdir", timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -770,11 +775,25 @@ bool SFTPClient::sftpIsAliveUnlocked(int timeout_ms, ExceptionSink* xsink) {
     return sftp_session != nullptr;
 }
 
+bool SFTPClient::socketClosedByServerUnlocked() const {
+    char c;
+    // data that was not read yet comes before the end of the stream; it stays in the socket
+    ssize_t rc;
+    do {
+        rc = recv(session_fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+    } while (rc < 0 && errno == EINTR);
+    return !rc || (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+}
+
 /**
  * SFTPClient::sftpIsAlive returns 1 if connection is alive, 0 otherwise
  */
 bool SFTPClient::sftpIsAliveEx(int timeout_ms, ExceptionSink* xsink) {
     AutoLocker al(m);
+    // no request while a poll operation uses the session: the answer is what is known
+    if (poll_op_in_progress) {
+        return sftp_session && socket.isOpen() && !socketClosedByServerUnlocked();
+    }
     return sftpIsAliveUnlocked(timeout_ms, xsink);
 }
 /**
@@ -870,7 +889,7 @@ BinaryNode* SFTPClient::sftpGetFile(const char* file, int timeout_ms, ExceptionS
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::getFile", timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -963,7 +982,7 @@ QoreStringNode* SFTPClient::sftpGetTextFile(const char* file, int timeout_ms, co
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::getTextFile", timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -1072,7 +1091,7 @@ int64 SFTPClient::sftpRetrieveFile(const char* remote_file, const char* local_fi
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::retrieveFile", timeout_ms, xsink)) {
         return -1;
     }
 
@@ -1165,7 +1184,7 @@ int64 SFTPClient::sftpGet(const char* remote_file, OutputStream *os, int timeout
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::get", timeout_ms, xsink)) {
         return -1;
     }
 
@@ -1266,7 +1285,7 @@ size_t SFTPClient::sftpPutFile(const char* outb, size_t towrite, const char* fna
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::putFile", timeout_ms, xsink)) {
         return -1;
     }
 
@@ -1354,7 +1373,7 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::transferFile", timeout_ms, xsink)) {
         return -1;
     }
 
@@ -1439,7 +1458,7 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::put", timeout_ms, xsink)) {
         return -1;
     }
 
@@ -1548,7 +1567,7 @@ int SFTPClient::sftpGetAttributes(const char* fname, LIBSSH2_SFTP_ATTRIBUTES *at
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::stat", timeout_ms, xsink)) {
         return -3;
     }
 
@@ -1593,7 +1612,7 @@ int SFTPClient::sftpLGetAttributes(const char* fname, LIBSSH2_SFTP_ATTRIBUTES* a
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::lstat", timeout_ms, xsink)) {
         return -3;
     }
 
@@ -1651,7 +1670,7 @@ int SFTPClient::sftpSymlink(const char* target, const char* link_path, int timeo
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::symlink", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -1742,7 +1761,7 @@ QoreStringNode* SFTPClient::sftpReadlink(const char* path, int timeout_ms, Excep
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::readlink", timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -1785,7 +1804,7 @@ int SFTPClient::sftpChown(const char* file, int uid, int gid, int timeout_ms, Ex
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::chown", timeout_ms, xsink)) {
         return -2;
     }
 
@@ -1847,7 +1866,7 @@ QoreHashNode* SFTPClient::sftpStatvfs(const char* path, int timeout_ms, Exceptio
     }
 
     // try to make an implicit connection
-    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked("SFTPClient::statvfs", timeout_ms, xsink)) {
         return nullptr;
     }
 
