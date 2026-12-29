@@ -259,6 +259,7 @@ class Ssh2ClientTest inherits QUnit::Test {
         uri = m_options.uri ?? shift ARGV ?? sprintf("%s@localhost", getusername());
 
         addTestCase("Ssh2Client test", \ssh2ClientTest());
+        addTestCase("SCP with streams test", \scpStreamTest());
         addTestCase("Clients created in several threads test", \concurrentCreationTest());
         addTestCase("Host key info test", \hostKeyInfoTest());
         addTestCase("Known hosts TOFU test", \knownHostsTofuTest());
@@ -285,6 +286,55 @@ class Ssh2ClientTest inherits QUnit::Test {
         # Note: Parameter validation and edge case tests are in test/NegativeTests.qtest
 
         set_return_value(main());
+    }
+
+    #! returns the output of a command on the server without the line break at its end
+    private string exec(SSH2Client sc, string cmd) {
+        SSH2Channel chan = sc.openSessionChannel(timeout);
+        chan.exec(cmd);
+        chan.sendEof();
+        chan.waitEof();
+        return trim(chan.read(0, timeout));
+    }
+
+    #! files are sent from a stream and received in one, in pieces of up to 4096 bytes
+    scpStreamTest() {
+        SSH2Client sc(uri);
+        setPrivateKey(sc);
+        sc.connect();
+        string fn = tmp_location() + DirSep + get_random_string();
+        on_exit {
+            SSH2Channel chan = sc.openSessionChannel(timeout);
+            chan.exec(sprintf("/bin/rm -f %s", fn));
+            chan.sendEof();
+            chan.waitEof();
+        }
+        foreach int size in (1, 4095, 4096, 4097, 300000) {
+            binary data = binary(substr(strmul("0123456789", 30000), 0, size));
+            # a byte more than the size of the file stays in the stream
+            BinaryInputStream input(data + binary("x"));
+            sc.scpPut(fn, input, size, 0600);
+            assertEq(binary("x"), input.read(10), size.toString());
+            BinaryOutputStream output();
+            sc.scpGet(fn, output);
+            assertEq(data, output.getData(), size.toString());
+        }
+        # the stream ends before the size is reached
+        assertThrows("SSH2CLIENT-SCPPUT-ERROR", "Unexpected end of stream", sub () {
+            sc.scpPut(fn, new BinaryInputStream(binary("abc")), 5000, 0600);
+        });
+        assertEq("empty", exec(sc, sprintf(": > %s && echo empty", fn)));
+        BinaryOutputStream empty();
+        sc.scpGet(fn, empty);
+        assertEq(0, empty.getData().size());
+        # a file that has less data than its size says
+        string short = "/sys/devices/system/cpu/online";
+        if (exec(sc, sprintf("test -r %s && stat -c %%s %s", short, short)).toInt() > 1000) {
+            assertThrows("SSH2CLIENT-SCPGET-ERROR", "could not send all", sub () {
+                sc.scpGet(short, new BinaryOutputStream());
+            });
+        }
+        assertThrows("SSH2-ERROR", \sc.scpGet(), (fn + "-none", new BinaryOutputStream()));
     }
 
     ssh2ClientTest() {

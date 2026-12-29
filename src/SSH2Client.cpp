@@ -3012,7 +3012,8 @@ QoreObject *SSH2Client::openDirectStreamLocalChannel(ExceptionSink *xsink, const
 }
 #endif
 
-SSH2Channel* SSH2Client::scpGetChannel(ExceptionSink *xsink, const char *path, int timeout_ms, QoreHashNode *statinfo) {
+SSH2Channel* SSH2Client::scpGetChannel(ExceptionSink *xsink, const char *path, int timeout_ms, QoreHashNode *statinfo,
+        int64* size) {
     static const char *SSH2CLIENT_SCPGET_ERROR = "SSH2CLIENT-SCPGET-ERROR";
 
     AutoLocker al(m);
@@ -3069,6 +3070,9 @@ SSH2Channel* SSH2Client::scpGetChannel(ExceptionSink *xsink, const char *path, i
         map_ssh2_sbuf_to_hash(statinfo, &sb, xsink);
     }
 #endif
+    if (size) {
+        *size = sb.st_size;
+    }
 
     // the channel is registered with the lock held, so a concurrent disconnect closes it with the session
     return registerChannelUnlockedRaw(channel);
@@ -3080,25 +3084,48 @@ QoreObject *SSH2Client::scpGet(ExceptionSink *xsink, const char *path, int timeo
 }
 
 void SSH2Client::scpGet(ExceptionSink *xsink, const char *path, OutputStream *os, int timeout_ms) {
-    std::unique_ptr<SSH2Channel> c(scpGetChannel(xsink, path, timeout_ms, 0));
+    static const char* SSH2CLIENT_SCPGET_ERROR = "SSH2CLIENT-SCPGET-ERROR";
+
+    int64 size = 0;
+    std::unique_ptr<SSH2Channel> c(scpGetChannel(xsink, path, timeout_ms, nullptr, &size));
     if (!c) {
         assert(*xsink);
         return;
     }
     if (!c->sendEof(xsink, timeout_ms)) {
-        qore_offset_t rc;
         char buffer[4096];
-        while (!c->eof(xsink)) {
-            rc = c->read(xsink, buffer, sizeof(buffer), 0, timeout_ms);
-            if (rc > 0) {
-                os->write(buffer, rc, xsink);
-            }
+        while (size > 0) {
+            int64 rc = c->read(xsink, buffer, QORE_MIN((int64)sizeof(buffer), size), 0, timeout_ms);
             if (*xsink) {
-                break;
+                return;
             }
+            if (!rc) {
+                xsink->raiseException(SSH2CLIENT_SCPGET_ERROR, "the server ended the transfer of '%s' " QLLD " bytes "
+                    "before the end of the file", path, size);
+                return;
+            }
+            os->write(buffer, rc, xsink);
+            if (*xsink) {
+                return;
+            }
+            size -= rc;
+        }
+        // the server sends its status after the data: a zero byte, or another one and a message; if it cannot read the
+        // file to its end, it sends other data in place of the rest
+        int64 rc = c->read(xsink, buffer, sizeof(buffer), 0, timeout_ms);
+        if (*xsink) {
+            return;
+        }
+        if (rc && buffer[0]) {
+            QoreString msg(buffer + 1, rc - 1);
+            msg.trim();
+            xsink->raiseException(SSH2CLIENT_SCPGET_ERROR, "the server could not send all of '%s': %s", path, msg.c_str());
+            return;
+        }
+        if (!c->waitEof(xsink, timeout_ms)) {
+            c->waitClosed(xsink, timeout_ms);
         }
     }
-    c->waitClosed(xsink, timeout_ms);
 }
 
 SSH2Channel* SSH2Client::scpPutChannel(ExceptionSink *xsink, const char *path, size_t size, int mode, long mtime, long atime, int timeout_ms) {

@@ -357,6 +357,7 @@ SSH2Channel SSH2Client::scpGet(string path, timeout timeout = 60s, *reference<ha
     @throw SSH2CLIENT-NOT-CONNECTED client is not connected
     @throw SSH2CLIENT-TIMEOUT timeout opening channel
     @throw SSH2-ERROR error opening channel
+    @throw SSH2CLIENT-SCPGET-ERROR the server could not send the whole file
 
     @since ssh2 1.1
  */

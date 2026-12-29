@@ -424,6 +424,11 @@ qore_size_t SSH2Channel::read(ExceptionSink *xsink, void *buffer, qore_size_t si
             return rc;
         }
 
+        // nothing arrives after the end of the data
+        if (!rc && libssh2_channel_eof(channel)) {
+            return 0;
+        }
+
         if (!rc || rc == LIBSSH2_ERROR_EAGAIN) {
             rc = parent->waitSocketUnlocked(timeout_ms);
             if (!rc) {
