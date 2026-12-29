@@ -52,6 +52,8 @@ SftpPollOperationPriv::SftpPollOperationPriv(QoreObject* self, QoreObject* clien
     // reference to the client object itself is held by the "client" member of the object
     // wrapping this private data
     client->ref();
+    AutoLocker al(client->m);
+    client->poll_op = this;
 }
 
 SftpPollOperationPriv::~SftpPollOperationPriv() {
@@ -149,6 +151,15 @@ void SftpPollOperationPriv::restoreBlockingIntern() {
     // mode deadlocks the next blocking call on the client
 }
 
+void SftpPollOperationPriv::releaseSessionUnlocked(int release_timeout_ms) {
+    agent.reset();
+    if (sftp_handle) {
+        // without an exception sink: a timeout of the close is no error of the call that closes the connection
+        client->releaseUnlocked([this] () { return libssh2_sftp_close_handle(sftp_handle); }, release_timeout_ms);
+        sftp_handle = nullptr;
+    }
+}
+
 void SftpPollOperationPriv::closeIntern(ExceptionSink* xsink, bool disconnect) {
     // the SSH agent connection must be released before the session it was created from
     agent.reset();
@@ -164,14 +175,18 @@ void SftpPollOperationPriv::closeIntern(ExceptionSink* xsink, bool disconnect) {
         // close the remote file handle; the session is still in non-blocking mode here, so the
         // close is retried until it completes or the session reports a hard error
         int rc;
-        while ((rc = libssh2_sftp_close_handle(sftp_handle)) == LIBSSH2_ERROR_EAGAIN) {
-            if (client->waitSocketUnlocked(xsink, SFTP_POLL_TIMEOUT, "SFTPCLIENT-CLOSE-ERROR",
+        while (client->mustRepeatUnlocked(rc = libssh2_sftp_close_handle(sftp_handle))) {
+            if (client->serverClosedSftpUnlocked()) {
+                // no answer can come: the next close releases the handle, and the session is dropped
+                client->shutdownTransportUnlocked();
+                disconnect = true;
+            } else if (client->waitSocketUnlocked(xsink, SFTP_POLL_TIMEOUT, "SFTPCLIENT-CLOSE-ERROR",
                     SFTP_POLL_METHOD, timeout_ms, true)) {
-                // the handle cannot be closed; the session must be dropped to release it
-                printd(0, "SftpPollOperationPriv::closeIntern() session %p: cannot close remote file "
+                // the wait has shut the connection down, so that the next close releases the handle; the session is
+                // dropped
+                printd(5, "SftpPollOperationPriv::closeIntern() session %p: cannot close remote file "
                     "descriptor, forcing session disconnect\n", client->ssh_session);
                 disconnect = true;
-                break;
             }
         }
         sftp_handle = nullptr;
@@ -193,6 +208,7 @@ void SftpPollOperationPriv::closeIntern(ExceptionSink* xsink, bool disconnect) {
     }
 
     if (client_reserved) {
+        client->poll_op = nullptr;
         client->poll_op_in_progress = false;
         client_reserved = false;
     }
@@ -334,6 +350,13 @@ bool SftpPollOperationPriv::retryAfterConnectionLoss() {
 QoreHashNode* SftpPollOperationPriv::getSessionPollInfo(ExceptionSink* xsink) {
     assert(client->ssh_session);
 
+    if (client->serverClosedSftpUnlocked()) {
+        xsink->raiseException(SSH2_ERROR, "the server closed the SFTP channel in state %s in %s(); closing connection",
+            getStateImpl(), SFTP_POLL_METHOD);
+        closeIntern(xsink, true);
+        return nullptr;
+    }
+
     int dir = libssh2_session_block_directions(client->ssh_session);
     int events = 0;
     if (dir & LIBSSH2_SESSION_BLOCK_INBOUND) {
@@ -369,6 +392,17 @@ QoreHashNode* SftpPollOperationPriv::continuePollIntern(ExceptionSink* xsink) {
     // each handler either returns a poll info hash (the operation must wait), advances the state
     // (the loop continues immediately), or terminates the operation
     while (state != SftpPollState::DONE && state != SftpPollState::CLOSED) {
+        // another call on the client can close the connection between two steps, ex: if the server does not answer it
+        if (!client->ssh_session && state != SftpPollState::START && state != SftpPollState::CONNECTING) {
+            if (state == SftpPollState::STAT && retryAfterConnectionLoss()) {
+                continue;
+            }
+            xsink->raiseException(SSH2_ERROR, "the connection was closed by another call on the client in state %s in "
+                "%s()", getStateImpl(), SFTP_POLL_METHOD);
+            closeIntern(xsink, true);
+            return nullptr;
+        }
+
         QoreHashNode* rv = nullptr;
         switch (state) {
             case SftpPollState::START: {
@@ -388,7 +422,7 @@ QoreHashNode* SftpPollOperationPriv::continuePollIntern(ExceptionSink* xsink) {
                     continue;
                 }
 
-                if (client->checkConnectPreconditionsUnlocked(xsink)) {
+                if (client->checkConnectPreconditionsUnlocked(timeout_ms, xsink)) {
                     closeIntern(xsink, false);
                     return nullptr;
                 }
@@ -472,7 +506,7 @@ QoreHashNode* SftpPollOperationPriv::handleConnecting(ExceptionSink* xsink) {
         return nullptr;
     }
 
-    if (client->prepareSessionUnlocked(xsink)) {
+    if (client->prepareSessionUnlocked(timeout_ms, xsink)) {
         closeIntern(xsink, false);
         return nullptr;
     }
@@ -560,7 +594,7 @@ QoreHashNode* SftpPollOperationPriv::handleAuth(ExceptionSink* xsink) {
 
         if (!auth_attempt_checked) {
             // enforce sandboxing restrictions before reading any key file
-            if (client->checkAuthAttemptAccessUnlocked(attempt, xsink)) {
+            if (client->checkAuthAttemptAccessUnlocked(attempt, timeout_ms, xsink)) {
                 closeIntern(xsink, false);
                 return nullptr;
             }

@@ -15,12 +15,30 @@ listed or found.  A listed name that names no file is listed as a regular file w
 client stats or opens is appended to its file "requests".  The bytes of a listed name are sent as they are in
 the file, also when they are not valid UTF-8.
 
+With a file "slow" in the state directory, a directory is opened after half a second, and it is listed with one
+name in each answer, two seconds after the request.
+
 A file opened for writing whose name starts with "upload-" takes any data and keeps none of it.
+
+The file "lost" in the state directory names the way in which the connection is lost and the number of the request at
+which it happens, ex: "silent 12" for the first SSH_FXP_READDIR:
+- "silent": this and every later request gets no answer; sshd still answers
+- "frozen": sshd is stopped, too, so that nothing at all is answered, as with a network that is gone
+- "closed": sshd is killed, so that the connection is closed
+- "exit": the server ends, while the SSH connection stays
+With "-after" at its end, ex: "frozen-after", the connection is lost after the request has been answered,
+when the test has written a byte to the FIFO "go".
+A third word "tell" lets the server write a byte to the FIFO "arrived" when the connection is lost.
+A server that is silent or frozen waits for a byte in the FIFO "resume" (two minutes at most) and ends.
 """
 import os
 import re
+import select
+import signal
 import struct
+import subprocess
 import sys
+import time
 
 FXP_INIT, FXP_VERSION, FXP_OPEN, FXP_CLOSE, FXP_READ, FXP_WRITE = 1, 2, 3, 4, 5, 6
 FXP_LSTAT, FXP_FSTAT, FXP_OPENDIR, FXP_READDIR, FXP_REMOVE = 7, 8, 11, 12, 13
@@ -111,10 +129,76 @@ def new_handle():
     return str(next_handle).encode()
 
 
+def parent_of(pid):
+    """The parent of a process and the parent's name."""
+    if os.path.isdir("/proc/self"):
+        with open(f"/proc/{pid}/stat") as f:
+            parent = int(f.read().rsplit(")", 1)[1].split()[1])
+        with open(f"/proc/{parent}/comm") as f:
+            return parent, f.read().strip()
+    parent = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(pid)], text=True))
+    name = subprocess.check_output(["ps", "-o", "comm=", "-p", str(parent)], text=True)
+    return parent, os.path.basename(name.strip())
+
+
+def find_sshd():
+    """The sshd process of this session; a shell can be between it and this process."""
+    pid, name = parent_of(os.getpid())
+    while not name.startswith("sshd"):
+        pid, name = parent_of(pid)
+    return pid
+
+
+def wait_for(name):
+    """Waits for a byte in a FIFO of the state directory, two minutes at most."""
+    wait_for_byte(os.open(os.path.join(state, name), os.O_RDWR))
+
+
+def wait_for_byte(fifo):
+    if select.select([fifo], [], [], 120)[0]:
+        os.read(fifo, 1)
+
+
+def lose_connection(ptype, answered):
+    lost = state_names("lost")
+    if not lost:
+        return
+    how, number, *tell = lost[0].split()
+    if ptype != int(number) or answered != how.endswith("-after"):
+        return
+    how = how.split("-")[0]
+    if answered:
+        # the test has the answer: until then, sshd may not have passed it on
+        wait_for("go")
+    arrived = os.open(os.path.join(state, "arrived"), os.O_RDWR) if tell else None
+    if how in ("closed", "exit"):
+        if how == "closed":
+            os.kill(find_sshd(), signal.SIGKILL)
+        if tell:
+            os.write(arrived, b"x")
+        sys.exit(0)
+    sshd = find_sshd()
+    fifo = os.open(os.path.join(state, "resume"), os.O_RDWR)
+    if how == "frozen":
+        os.kill(sshd, signal.SIGSTOP)
+    try:
+        if tell:
+            # the FIFO stays open until this server ends, so that the byte waits for the test
+            os.write(arrived, b"x")
+        wait_for_byte(fifo)
+    finally:
+        if how == "frozen":
+            os.kill(sshd, signal.SIGCONT)
+    sys.exit(0)
+
+
+ptype = 0
 while True:
+    lose_connection(ptype, True)
     (length,) = struct.unpack(">I", read_exact(4))
     packet = read_exact(length)
     ptype, data = packet[0], packet[1:]
+    lose_connection(ptype, False)
     if ptype == FXP_INIT:
         send(FXP_VERSION, struct.pack(">I", 3))
         continue
@@ -157,16 +241,24 @@ while True:
         if path.rstrip(b"/.") != b"":
             status(rid, FX_NO_SUCH_FILE)
         else:
+            if state_names("slow"):
+                time.sleep(0.5)
             h = new_handle()
             dirs[h] = listed()
             send(FXP_HANDLE, struct.pack(">I", rid) + string(h))
     elif ptype == FXP_READDIR:
         h, _ = take_string(data, 4)
         entries = dirs.get(h)
+        if entries and state_names("slow"):
+            # one name with each answer, two seconds after the request
+            time.sleep(2)
+            dirs[h] = entries[1:]
+            entries = entries[:1]
+        elif entries:
+            dirs[h] = []
         if not entries:
             status(rid, FX_EOF)
         else:
-            dirs[h] = []
             payload = struct.pack(">II", rid, len(entries))
             for n in entries:
                 raw = n.encode("utf-8", "surrogateescape")

@@ -46,10 +46,8 @@ protected:
     SSH2Client* parent;
     const QoreEncoding* enc;
 
-    void closeUnlocked() {
-        libssh2_channel_free(channel);
-        channel = nullptr;
-    }
+    //! closes and frees the channel; the server has the given time for its answer
+    DLLLOCAL void closeUnlocked(int timeout_ms = DEFAULT_TIMEOUT_MS);
 
     int check_open(ExceptionSink* xsink) {
         if (channel)

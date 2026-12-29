@@ -108,7 +108,8 @@ SSH2Base::constructor() {
 
     Connects to the remote system; if a connection is already established, then it is disconnected first
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SOCKET-CONNECT-ERROR error establishing socket connection (no listener, port blocked, etc); timeout establishing socket connection
     @throw SSH2CLIENT-CONNECT-ERROR no user name set; ssh2 or libssh2 error
@@ -125,7 +126,8 @@ nothing SSH2Base::connect(timeout timeout = 1m) [dom=NETWORK;flags=NAMED_ARGS] {
     @code{.py} sftpclient.disconnect(); @endcode
 
     @throw SSH2CLIENT-NOT-CONNECTED the client is not connected
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
  */
 nothing SSH2Base::disconnect(timeout timeout = 1m) [flags=NAMED_ARGS] {
    myself->disconnect(0, timeout, xsink);

@@ -332,7 +332,8 @@ hash<SftpConnectionInfo> SFTPClient::info() [flags=CONSTANT] {
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path The pathname of the directory to list; if no path is given, then information about the current directory is returned
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param max_entries the most entries that the directory may have, at least 1; every entry that the server sends counts,
     also \c "." and \c ".." if it sends them; if there are more, an exception is raised and nothing is returned; if no
     value is given, there is no limit
@@ -365,7 +366,8 @@ hash<SftpDirInfo> SFTPClient::list(*string path, timeout timeout = 60s, *int max
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path The pathname of the directory to list; if no path is given, then information about the current directory is returned
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param max_entries the most entries that the directory may have, at least 1; every entry that the server sends counts,
     also \c "." and \c ".." if it sends them; if there are more, an exception is raised and nothing is returned; if no
     value is given, there is no limit
@@ -451,7 +453,8 @@ nothing SFTPClient::setHostKeyPin(*string host_key_sha256) [flags=NAMED_ARGS] {
 /** @param path absolute committed directory, or \c /inbound for the hosted profile
     @param profile endpoint profile from SftpExchangeSpec
     @param host_key_sha256 optional lowercase hex host key pin, required for the hosted profile
-    @param timeout positive network timeout
+    @param timeout positive network timeout;
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param max_entries the most entries that the directory may have, at least 1; every entry that the server sends counts,
     also \c "." and \c ".." if it sends them; if there are more, an exception is raised and nothing is returned; if no
     value is given, there is no limit
@@ -480,7 +483,8 @@ list<hash<SftpFileInfo>> SFTPClient::listExchangeDirectory(string path, string p
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path the pathname of the file to stat
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return \c NOTHING if the path was not found or a hash with the following keys (note that some hash keys may not be present if the data was not returned from the remote server):
     - \c size: (int) the size of the file in bytes
@@ -508,7 +512,8 @@ list<hash<SftpFileInfo>> SFTPClient::listExchangeDirectory(string path, string p
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path the pathname of the file to delete
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
@@ -526,7 +531,8 @@ nothing SFTPClient::removeFile(string path, timeout timeout = 60s) [flags=NAMED_
 
     @param old_name the old pathname of the file
     @param new_name the new pathname of the file
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message; file exists and server does not allow overwriting
@@ -543,7 +549,8 @@ nothing SFTPClient::rename(string old_name, string new_name, timeout timeout = 6
 
     @param path the pathname of the file or directory to update
     @param mode the new mode to set (user/group/other permissions only, e.g. 0755)
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-PARAMETER-ERROR mode setting is only possible for user, group and other (no sticky bits)
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
@@ -571,7 +578,8 @@ nothing SFTPClient::chmod(string path, int mode, timeout timeout = 60s) [flags=N
 
     @param remote_path the remote pathname of the file to retrieve
     @param output_stream the output stream to write to
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return the number of bytes transferred
 
@@ -597,7 +605,8 @@ int SFTPClient::get(string remote_path, Qore::OutputStream[OutputStream] output_
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path the pathname of the file to retrieve
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-GETFILE-ERROR error retrieving SFTP data
     @throw SFTPCLIENT-RESPONSE-BODY-TOO-LARGE the file is longer than the limit set with
@@ -742,7 +751,8 @@ int SFTPClient::getMaxResponseBodySize() [flags=CONSTANT] {
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path the pathname of the file to retrieve
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param encoding an optional file encoding/character set. Qore default encoding is used if not set.
 
     @throw SFTPCLIENT-GETTEXTFILE-ERROR error retrieving SFTP data
@@ -772,7 +782,8 @@ string SFTPClient::getTextFile(string path, timeout timeout = 60s, *string encod
 
     @param remote_path the remote pathname of the file to retrieve
     @param local_path the local filesystem pathname to save the file to
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param mode the permissions used when creating the local file, subject to the process umask
 
     @return the number of bytes transferred
@@ -804,7 +815,8 @@ int SFTPClient::retrieveFile(string remote_path, string local_path, timeout time
     @param data the file data as a binary object
     @param path the remote path name on the server
     @param mode the mode of the file on the server
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return the number of bytes actually sent
 
@@ -834,7 +846,8 @@ int SFTPClient::putFile(binary data, string path, int mode = 0644, timeout timeo
     @param data the file data as a string
     @param path the remote path name on the server
     @param mode the mode of the file on the server
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return the number of bytes actually sent
 
@@ -863,7 +876,8 @@ int SFTPClient::putFile(string data, string path, int mode = 0644, timeout timeo
 
     @param local_path the path to the local file on the local filesystem
     @param remote_path the remote path name on the server
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param mode the mode of the file on the server; if not given then the same file mode on the local filesystem will be used on the remote
 
     @return the number of bytes actually sent
@@ -898,7 +912,8 @@ int SFTPClient::transferFile(string local_path, string remote_path, timeout time
 
     @param input_stream the input stream to upload to the server
     @param remote_path the remote path name on the server
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param mode the mode of the file on the server
 
     @return the number of bytes actually sent
@@ -924,7 +939,8 @@ int SFTPClient::put(Qore::InputStream[InputStream] input_stream, string remote_p
 //! Streams a file to exclusive staging and commits the verified content.
 /** @param input_stream source, for example a FileInputStream
      @param spec qualified endpoint agreement, paths, length and optional producer SHA-256
-     @param timeout network operation timeout
+     @param timeout network operation timeout;
+        the server has this time for each of its answers, see @ref ssh2timeouts
      @return a receipt; inspect outcome before treating the file as published
      @throw SFTP-EXCHANGE-ARG invalid timeout
      @see @ref ssh2verifiedexchange for endpoint configuration and recovery
@@ -938,7 +954,8 @@ hash<SftpExchangeReceipt> SFTPClient::publishVerified(Qore::InputStream[InputStr
 //! Acquires a committed file through private local staging and an atomic local rename.
 /** @param spec qualified immutable path or producer-bound replacement version
      @param local_path absolute destination on a filesystem supporting atomic rename
-     @param timeout network operation timeout
+     @param timeout network operation timeout;
+        the server has this time for each of its answers, see @ref ssh2timeouts
      @return a receipt; confirmed means the verified file is available at local_path
      @throw SFTP-EXCHANGE-ARG invalid timeout
      @see @ref ssh2verifiedexchange for endpoint configuration and recovery
@@ -957,7 +974,8 @@ hash<SftpExchangeReceipt> SFTPClient::acquireVerified(hash<SftpExchangeSpec> spe
 
     @param path The pathname of the new directory
     @param mode the mode of the new directory
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-MKDIR-ERROR directory name is an empty string
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
@@ -974,7 +992,8 @@ nothing SFTPClient::mkdir(string path, int mode = 0755, timeout timeout = 60s) [
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path The pathname of the directory to remove
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-RMDIR-ERROR directory name is an empty string
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
@@ -991,7 +1010,8 @@ nothing SFTPClient::rmdir(string path, timeout timeout = 60s) [flags=NAMED_ARGS]
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path The pathname of the directory to change to
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
@@ -1004,17 +1024,19 @@ string SFTPClient::chdir(string path, timeout timeout = 60s) [flags=NAMED_ARGS] 
 /** @par Example:
     @code{.py} sftpclient.isAliveEx(timeout_ms); @endcode
 
-    If a connection has not yet been established, it is NOT attempted before executing the method.
+    If a connection has not yet been established, it is NOT attempted before executing the method.  A connection on
+    which the server does not answer in time is closed.
 
     This variant does not throw exceptions due to I/O errors or timeouts.
 
     @return True if server is responding, False otherwise
 
-    @param timeout_ms an integer giving a timeout in milliseconds
+    @param timeout_ms an integer giving a timeout in milliseconds;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @see isAliveEx()
 */
-bool SFTPClient::isAlive(timeout timeout_ms = 60) [flags=NAMED_ARGS] {
+bool SFTPClient::isAlive(timeout timeout_ms = 60s) [flags=NAMED_ARGS] {
     return myself->sftpIsAlive((int)timeout_ms);
 }
 
@@ -1022,20 +1044,22 @@ bool SFTPClient::isAlive(timeout timeout_ms = 60) [flags=NAMED_ARGS] {
 /** @par Example:
     @code{.py} sftpclient.isAliveEx(timeout_ms); @endcode
 
-    If a connection has not yet been established, it is NOT attempted before executing the method.
+    If a connection has not yet been established, it is NOT attempted before executing the method.  A connection on
+    which the server does not answer in time is closed.
 
     This variant throws exceptions if I/O errors or timeouts are encountered.
 
     @return True if server is responding, False otherwise
 
-    @param timeout_ms an integer giving a timeout in milliseconds
+    @param timeout_ms an integer giving a timeout in milliseconds;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
 
     @see isAlive()
 */
-bool SFTPClient::isAliveEx(timeout timeout_ms = 60) [flags=NAMED_ARGS] {
+bool SFTPClient::isAliveEx(timeout timeout_ms = 60s) [flags=NAMED_ARGS] {
     return myself->sftpIsAliveEx((int)timeout_ms, xsink);
 }
 
@@ -1047,7 +1071,8 @@ bool SFTPClient::isAliveEx(timeout timeout_ms = 60) [flags=NAMED_ARGS] {
 
     @param target the target path that the symlink points to
     @param link_path the path of the symbolic link to create
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-SYMLINK-ERROR error creating symlink
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
@@ -1066,7 +1091,8 @@ nothing SFTPClient::symlink(string target, string link_path, timeout timeout = 6
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path the path of the symbolic link to read
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return the target path of the symbolic link
 
@@ -1090,7 +1116,8 @@ string SFTPClient::readlink(string path, timeout timeout = 60s) [flags=RET_VALUE
     the symlink itself is returned, not the target.
 
     @param path the pathname of the file to stat
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return \c NOTHING if the path was not found or a hash with stat info
 
@@ -1114,7 +1141,8 @@ string SFTPClient::readlink(string path, timeout timeout = 60s) [flags=RET_VALUE
     @param path the pathname of the file or directory to change ownership of
     @param uid the new user ID
     @param gid the new group ID
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SFTPCLIENT-CHOWN-ERROR error changing ownership
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
@@ -1133,7 +1161,8 @@ nothing SFTPClient::chown(string path, int uid, int gid, timeout timeout = 60s) 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     @param path the pathname on the remote filesystem to query
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return a hash with filesystem statistics
 

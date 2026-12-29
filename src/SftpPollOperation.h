@@ -134,6 +134,14 @@ public:
         return poll_fd;
     }
 
+    //! Releases the remote file handle and the agent before the client frees the session
+    /** Called with the client's lock held.  The next continuePoll() raises an exception if another call on the client
+        closed the connection.
+
+        @param timeout_ms the time that the server has for each answer
+    */
+    DLLLOCAL void releaseSessionUnlocked(int timeout_ms);
+
     //! Returns a description of the operation's goal
     DLLLOCAL QoreStringNode* getGoal() const;
 
