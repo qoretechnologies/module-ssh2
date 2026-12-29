@@ -1457,6 +1457,11 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
                 "total written: " QLLD " while writing '%s'", (int64)size, file.c_str());
             return -1;
         }
+        if (r < 0 || r > QSSH2_BUFSIZE) {
+            xsink->raiseException("SFTPCLIENT-PUT-ERROR", "the input stream says that it read " QLLD " bytes, with a "
+                "limit of %d; total written: " QLLD " while writing '%s'", r, QSSH2_BUFSIZE, (int64)size, file.c_str());
+            return -1;
+        }
         if (!r) {
             break;
         }
