@@ -13,8 +13,9 @@
 
 namespace {
 std::string field(const QoreHashNode* spec, const char* key) {
-    const auto* value = spec->getKeyValue(key).get<const QoreStringNode>();
-    return value ? std::string(value->c_str(), value->size()) : std::string();
+    // a short string is held in the value itself
+    QoreStringDataHelper value(spec->getKeyValue(key));
+    return value ? std::string(value.c_str(), value.size()) : std::string();
 }
 
 std::string hex(const unsigned char* data, size_t len) {
