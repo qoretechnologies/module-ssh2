@@ -3152,8 +3152,14 @@ void SSH2Client::scpPut(ExceptionSink *xsink, const char *path, InputStream *is,
 
     char buffer[4096];
     while (size > 0) {
-        int64 r = is->read(buffer, QORE_MIN(sizeof(buffer), size), xsink);
+        int64 limit = QORE_MIN(sizeof(buffer), size);
+        int64 r = is->read(buffer, limit, xsink);
         if (*xsink) {
+            break;
+        }
+        if (r < 0 || r > limit) {
+            xsink->raiseException(SSH2CLIENT_SCPPUT_ERROR, "the input stream says that it read " QLLD " bytes, with a "
+                "limit of " QLLD, r, limit);
             break;
         }
         if (r == 0) {
