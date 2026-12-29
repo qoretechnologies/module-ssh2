@@ -218,7 +218,7 @@ int SFTPClient::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
         }
     }
 
-    // the same for a poll operation, if another call on the client loses the connection
+    // the same for a poll operation; other calls on the client are refused meanwhile, so this is a safeguard
     if (poll_op) {
         poll_op->releaseSessionUnlocked(timeout_ms);
     }
