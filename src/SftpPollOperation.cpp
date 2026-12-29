@@ -175,10 +175,10 @@ void SftpPollOperationPriv::closeIntern(ExceptionSink* xsink, bool disconnect) {
         // close the remote file handle; the session is still in non-blocking mode here, so the
         // close is retried until it completes or the session reports a hard error
         int rc;
-        while ((rc = libssh2_sftp_close_handle(sftp_handle)) == LIBSSH2_ERROR_EAGAIN) {
+        while (client->mustRepeatUnlocked(rc = libssh2_sftp_close_handle(sftp_handle))) {
             if (client->serverClosedSftpUnlocked()) {
                 // no answer can come: the next close releases the handle, and the session is dropped
-                client->socket.shutdown();
+                client->shutdownTransportUnlocked();
                 disconnect = true;
             } else if (client->waitSocketUnlocked(xsink, SFTP_POLL_TIMEOUT, "SFTPCLIENT-CLOSE-ERROR",
                     SFTP_POLL_METHOD, timeout_ms, true)) {

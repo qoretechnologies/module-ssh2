@@ -32,6 +32,8 @@
         default is now 60 seconds; it was documented as 60 milliseconds.
       - If the server ends the SFTP service while the connection stays, the call fails at once; so does an operation
         of @ref Qore::SSH2::SFTPClient::startPollGetFile() "SFTPClient::startPollGetFile()", which waited forever.
+      - A call whose thread is cancelled while it waits for the server ends at once; it could go on forever and keep the
+        client locked.
       - Another call on the client during such an operation, ex: \c SFTPClient::stat(), no longer lets its next step wait
         for the server.  If the other call loses the connection, the next step raises an exception.
 

@@ -996,12 +996,12 @@ int SSH2Client::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
 
         // close ssh session if not null
         int rc;
-        while ((rc = libssh2_session_disconnect(ssh_session, (char*)"qore program disconnect")) == LIBSSH2_ERROR_EAGAIN) {
+        while (mustRepeatUnlocked(rc = libssh2_session_disconnect(ssh_session, (char*)"qore program disconnect"))) {
             if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, "SSSHCLIENT-DISCONNECT", "SSHClient::disconnect", timeout_ms, true))
                 break;
         }
 
-        while ((rc = libssh2_session_free(ssh_session)) == LIBSSH2_ERROR_EAGAIN) {
+        while (mustRepeatUnlocked(rc = libssh2_session_free(ssh_session))) {
             // a wait that fails shuts the connection down, so that the next call frees libssh2's session
             waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, "SSSHCLIENT-DISCONNECT", "SSHClient::disconnect",
                 timeout_ms, true);
@@ -1237,6 +1237,7 @@ int SSH2Client::holdSessionDescriptorUnlocked(const char* meth, ExceptionSink* x
         return -1;
     }
     session_fd = fd;
+    shut_repeats = -1;
     return 0;
 }
 

@@ -455,7 +455,10 @@ class SftpLostConnectionTest inherits QUnit::Test {
     }
 
     reconnectTest() {
-        # connect() closes the lost connection first, within its own timeout; each connection has a server of its own
+        # connect() closes the lost connection first, within its own timeout; each connection has a server of its own.
+        # The time includes a complete login, which can take seconds on a busy host: a second wait would take 20 seconds
+        const date ConnectTimeout = 10s;
+        const date ConnectLimit = 19s;
         {
             SFTPClient sc = getClient();
             on_exit sc.disconnect();
@@ -463,10 +466,10 @@ class SftpLostConnectionTest inherits QUnit::Test {
             loseIdleConnection(sc, "frozen-after");
             unlink(state + "/lost");
             date start = now_us();
-            sc.connect(Timeout);
+            sc.connect(ConnectTimeout);
             date elapsed = now_us() - start;
             resume("frozen");
-            assertTrue(elapsed < Limit, sprintf("SFTPClient::connect() took %y", elapsed));
+            assertTrue(elapsed < ConnectLimit, sprintf("SFTPClient::connect() took %y", elapsed));
             assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
         }
         {
@@ -477,10 +480,10 @@ class SftpLostConnectionTest inherits QUnit::Test {
             chan.exec(sprintf("kill -STOP $PPID; head -c 1 %s/resume > /dev/null; kill -CONT $PPID", state));
             assertThrows("SSH2CHANNEL-TIMEOUT", \chan.readBlock(), (10, 0, Timeout));
             date start = now_us();
-            sc.connect(Timeout);
+            sc.connect(ConnectTimeout);
             date elapsed = now_us() - start;
             resume("frozen");
-            assertTrue(elapsed < Limit, sprintf("SSH2Client::connect() took %y", elapsed));
+            assertTrue(elapsed < ConnectLimit, sprintf("SSH2Client::connect() took %y", elapsed));
             chan = sc.openSessionChannel(30s);
             chan.exec("echo works");
             assertEq("works\n", chan.readBlock(6, 0, 30s), "the client works afterwards");
@@ -607,9 +610,34 @@ class SftpLostConnectionTest inherits QUnit::Test {
         assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
     }
 
+    #! Returns the result of a call in another thread; ends the test if the call does not end
+    /** A call that does not end keeps the client locked: every other use of the client, also its destruction, would wait
+        for it without a limit, and the test would never say what happened
+    */
+    private string getResult(Queue result, string what) {
+        try {
+            return result.get(30s);
+        } catch (hash<ExceptionInfo> ex) {
+            stderr.printf("ERROR: %s did not end in 30 seconds (%s); the test ends here\n", what, ex.err);
+            stderr.sync();
+            kill(getpid(), SIGKILL);
+            rethrow;
+        }
+    }
+
     cancelTest() {
-        # the first request is the check of the connection, the second one is of the call itself
-        foreach int request in (OpenDir, ReadDir) {
+        # the requests by the call that sends them; the first request of a call is the check of the connection.  A
+        # cancelled thread must close the connection without a wait, and whether it does can depend on the time that
+        # other threads take, so that each case runs several times
+        list<auto> cases = (
+            (OpenDir, sub (SFTPClient sc) { sc.listFull("/", 60s); }),
+            (ReadDir, sub (SFTPClient sc) { sc.listFull("/", 60s); }),
+            (Read, sub (SFTPClient sc) { sc.getFile("/0-200000-a", 60s); }),
+            (Write, sub (SFTPClient sc) { sc.putFile("abc", "/upload-a", 0644, 60s); }),
+        );
+        foreach int i in (xrange(0, 20)) {
+            int request = cases[i % 4][0];
+            code call = cases[i % 4][1];
             SFTPClient sc = getClient();
             on_exit sc.disconnect();
             sc.connect(30s);
@@ -617,7 +645,7 @@ class SftpLostConnectionTest inherits QUnit::Test {
             Queue result();
             int tid = background sub () {
                 try {
-                    sc.listFull("/", 60s);
+                    call(sc);
                     result.push("no exception");
                 } catch (hash<ExceptionInfo> ex) {
                     result.push(ex.err);
@@ -628,7 +656,8 @@ class SftpLostConnectionTest inherits QUnit::Test {
             assertEq(<78>, arrived.readBinary(1, 30s));
             assertTrue(cancel_thread(tid, "test"));
             # neither a new connection nor the wait for the old one follows
-            assertEq("THREAD-CANCELLED", result.get(30s), request.toString());
+            assertEq("THREAD-CANCELLED", getResult(result, sprintf("the cancelled call at request %d", request)),
+                request.toString());
             resume("frozen");
             assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
         }

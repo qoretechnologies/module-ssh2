@@ -155,7 +155,7 @@ void SFTPClient::doShutdown(int timeout_ms, ExceptionSink* xsink) {
     if (sftp_session) {
         BlockingHelper bh(this);
 
-        while (libssh2_sftp_shutdown(sftp_session) == LIBSSH2_ERROR_EAGAIN) {
+        while (mustRepeatUnlocked(libssh2_sftp_shutdown(sftp_session))) {
             // EAGAIN retains the SFTP channel: if the server does not answer, the wait shuts the connection down, and
             // the next call observes EOF and releases it
             waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, "SFTPCLIENT-DISCONNECT", "SFTPClient::disconnect",
@@ -1980,15 +1980,15 @@ int QSftpHelper::closeIntern() {
 
     // close the handle
     int rc;
-    while ((rc = libssh2_sftp_close_handle(sftp_handle)) == LIBSSH2_ERROR_EAGAIN) {
+    while (client->mustRepeatUnlocked(rc = libssh2_sftp_close_handle(sftp_handle))) {
         if (serverClosedChannel()
             || client->waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, errstr, meth, timeout_ms, true)) {
             // libssh2 retains the handle on EAGAIN: the transport is shut down, so that the next close observes EOF
             // and releases its handle state
-            client->socket.shutdown();
+            client->shutdownTransportUnlocked();
             do {
                 rc = libssh2_sftp_close_handle(sftp_handle);
-            } while (rc == LIBSSH2_ERROR_EAGAIN);
+            } while (client->mustRepeatUnlocked(rc));
             sftp_handle = nullptr;
             client->disconnectUnlocked(true, 10, nullptr, xsink);
             break;

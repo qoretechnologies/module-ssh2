@@ -302,6 +302,12 @@ protected:
     //! the descriptor that session_fd_hold holds, which the session is given; -1 if there is none
     int session_fd = -1;
 
+    //! how often a call that frees something was repeated after the connection was shut down; -1 if it was not
+    int shut_repeats = -1;
+
+    //! the most repetitions after the shutdown of a connection; libssh2 needs at most one for each object
+    static constexpr int MaxShutRepeats = 1000;
+
     /*
         * close session/connection
         * free resources
@@ -329,6 +335,36 @@ protected:
     */
     DLLLOCAL int holdSessionDescriptorUnlocked(const char* meth, ExceptionSink* xsink);
 
+    //! shuts the connection down, so that libssh2 reads the end of the connection and never waits for the server again
+    /** It uses the descriptor that libssh2 uses, which the session's hold keeps open.  QoreSocket::shutdown() does not
+        do: the async I/O controller makes that call while the calling thread waits for it, and a thread that has been
+        cancelled does not wait, so that the connection can still be up when it returns; a libssh2 call that is
+        repeated until it is done would then never end.
+    */
+    DLLLOCAL void shutdownTransportUnlocked() {
+        if (session_fd >= 0) {
+#ifdef SHUT_RDWR
+            ::shutdown(session_fd, SHUT_RDWR);
+#else
+            ::shutdown(session_fd, SD_BOTH);
+#endif
+            if (shut_repeats < 0) {
+                shut_repeats = 0;
+            }
+        }
+    }
+
+    //! returns true if a libssh2 call that frees something must be repeated
+    /** A call on a connection that has been shut down does not have to wait, as libssh2 reads the connection's end.
+        If it says so nevertheless, the call is given up after \c MaxShutRepeats repetitions for the connection, and
+        libssh2 keeps the object: the thread must not go on forever with the client locked.
+
+        @param rc the return code of the call
+    */
+    DLLLOCAL bool mustRepeatUnlocked(int rc) {
+        return rc == LIBSSH2_ERROR_EAGAIN && (shut_repeats < 0 || ++shut_repeats <= MaxShutRepeats);
+    }
+
     //! closes the socket and releases the session's hold of its descriptor
     /** must only be called once no libssh2 session uses the descriptor any more
     */
@@ -337,6 +373,7 @@ protected:
         // the descriptor is closed now, unless the async I/O controller still has it registered
         session_fd_hold.reset();
         session_fd = -1;
+        shut_repeats = -1;
     }
     DLLLOCAL int sshConnectedUnlocked();
     DLLLOCAL bool sshSessionActiveUnlocked() const {
@@ -584,7 +621,7 @@ protected:
             }
         }
         if (in_disconnect) {
-            socket.shutdown();
+            shutdownTransportUnlocked();
         } else {
             closeLostConnectionUnlocked(timeout_ms, adh, xsink);
         }
@@ -597,7 +634,7 @@ protected:
     */
     DLLLOCAL void closeLostConnectionUnlocked(int timeout_ms, AbstractDisconnectionHelper* adh,
             ExceptionSink* xsink) {
-        socket.shutdown();
+        shutdownTransportUnlocked();
         disconnectUnlocked(true, timeout_ms, adh, xsink);
     }
 
@@ -612,9 +649,9 @@ protected:
     DLLLOCAL void releaseUnlocked(F release, int timeout_ms) {
         const bool blocking = ssh_session && libssh2_session_get_blocking(ssh_session);
         setBlockingUnlocked(false);
-        while (release() == LIBSSH2_ERROR_EAGAIN) {
+        while (mustRepeatUnlocked(release())) {
             if (waitSocketUnlocked(timeout_ms) <= 0) {
-                socket.shutdown();
+                shutdownTransportUnlocked();
             }
         }
         setBlockingUnlocked(blocking);
