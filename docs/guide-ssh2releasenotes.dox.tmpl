@@ -16,6 +16,8 @@
       @ref Qore::SSH2::SFTPClient::listExchangeDirectory() "SFTPClient::listExchangeDirectory()" have a new optional
       argument \a max_entries: a directory with more entries raises \c SFTPCLIENT-LIST-LIMIT and nothing is returned
       (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
+    - Clients can be created in several threads at the same time
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
 
     @section ssh2v221 ssh2 Module Version 2.2.1
     - The @ref ssh2connectionsintro "Ssh2Connections" module no longer loads the SftpPollerUtil module, which creates

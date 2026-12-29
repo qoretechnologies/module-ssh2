@@ -430,6 +430,8 @@ class ExchangeTest inherits QUnit::Test {
             }();
         }
         done.waitForZero();
+        # a publisher that ends with an exception has no receipt
+        assertEq(2, results.size(), sprintf("%y", results));
         return results;
     }
 
