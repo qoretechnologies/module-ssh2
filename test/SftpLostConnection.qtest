@@ -119,7 +119,7 @@ class SftpLostConnectionTest inherits QUnit::Test {
         addTestCase("the server ended the connection before the call", \idleEndTest());
         addTestCase("a new connection takes the place of a lost one", \reconnectTest());
         addTestCase("another call during a poll operation", \pollTest());
-        addTestCase("another call loses the connection of a poll operation", \pollLostTest());
+        addTestCase("isAlive() during a poll operation", \pollAliveTest());
         addTestCase("a poll operation makes a new connection", \pollReconnectTest());
         addTestCase("the server ends the SFTP service during a poll operation", \pollEndTest());
         addTestCase("a call that waits is cancelled", \cancelTest());
@@ -245,7 +245,7 @@ class SftpLostConnectionTest inherits QUnit::Test {
     #! Lets a server that waits go on to its end
     private resume(string how) {
         unlink(state + "/lost");
-        if (how == "frozen" || how == "silent") {
+        if (how == "frozen" || how == "silent" || how == "paused") {
             File f();
             f.open2(state + "/resume", O_RDWR);
             f.write("x");
@@ -505,67 +505,103 @@ class SftpLostConnectionTest inherits QUnit::Test {
     }
 
     pollTest() {
-        # a call between two steps of a poll operation leaves the session as it was: no step waits for the server
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        # the server does not answer the first read of the file until the end of the calls: no call may wait for it
+        File arrived();
+        arrived.open2(state + "/arrived", O_RDWR);
+        setState("lost", sprintf("paused %d tell\n", Read));
+        AbstractPollOperation op = sc.startPollGetFile("/0-2000000-a");
+        *hash<SocketPollInfo> info = pollUntilRead(op);
+        assertEq(<78>, arrived.readBinary(1, 30s));
+        string local = state + "/local";
         hash<string, code> calls = {
-            "isAlive": sub (SFTPClient sc) { assertTrue(sc.isAlive(30s)); },
-            "stat": sub (SFTPClient sc) { assertEq(10, sc.stat("/10-10-a", 30s).size); },
+            "list": sub () { sc.list("/", Timeout); },
+            "listFull": sub () { sc.listFull("/", Timeout); },
+            "stat": sub () { sc.stat("/10-10-a", Timeout); },
+            "lstat": sub () { sc.lstat("/10-10-a", Timeout); },
+            "statvfs": sub () { sc.statvfs("/", Timeout); },
+            "removeFile": sub () { sc.removeFile("/10-10-a", Timeout); },
+            "rename": sub () { sc.rename("/10-10-a", "/10-10-c", Timeout); },
+            "chmod": sub () { sc.chmod("/10-10-a", 0600, Timeout); },
+            "chown": sub () { sc.chown("/10-10-a", 1, 1, Timeout); },
+            "mkdir": sub () { sc.mkdir("/new", 0755, Timeout); },
+            "rmdir": sub () { sc.rmdir("/new", Timeout); },
+            "chdir": sub () { sc.chdir("/", Timeout); },
+            "symlink": sub () { sc.symlink("/10-10-a", "/link", Timeout); },
+            "readlink": sub () { sc.readlink("/link", Timeout); },
+            "getFile": sub () { sc.getFile("/10-10-a", Timeout); },
+            "getTextFile": sub () { sc.getTextFile("/10-10-a", Timeout); },
+            "get": sub () { sc.get("/10-10-a", new BinaryOutputStream(), Timeout); },
+            "retrieveFile": sub () { sc.retrieveFile("/10-10-a", local, Timeout); },
+            "putFile": sub () { sc.putFile("abc", "/upload-a", 0644, Timeout); },
+            "put": sub () { sc.put(new BinaryInputStream(<abcd>), "/upload-a", Timeout); },
+            "transferFile": sub () { sc.transferFile(get_script_path(), "/upload-a", Timeout); },
+            "connect": sub () { sc.connect(Timeout); },
+            "disconnect": sub () { sc.disconnect(Timeout); },
+            "exchange": sub () { sc.listExchangeDirectory("/", "openssh-posix", NOTHING, Timeout); },
         };
+        date start = now_us();
         foreach hash<auto> i in (calls.pairIterator()) {
-            SFTPClient sc = getClient();
-            on_exit sc.disconnect();
-            sc.connect(30s);
-            # the file is much larger than what the client asks for at a time
-            AbstractPollOperation op = sc.startPollGetFile("/0-20000000-a");
-            *hash<SocketPollInfo> info = pollUntilRead(op);
-            i.value(sc);
-            # the server is silent from its next read of the file on
-            setState("lost", sprintf("silent %d\n", Read));
-            date longest = 0s;
-            # some steps without an event after the last answer
-            for (int quiet = 0; quiet < 5; ) {
-                if (!Socket::poll((info,), 100ms)) {
-                    ++quiet;
-                }
-                date start = now_us();
-                info = op.continuePoll();
-                longest = max(longest, now_us() - start);
-            }
-            resume("silent");
-            op.abort();
-            assertTrue(longest < NoWait, sprintf("%s: the longest step took %y", i.key, longest));
-            assertEq(2, sc.listFull("/", 30s).size(), i.key + ": the client works afterwards");
+            assertThrows("SSH2-POLL-IN-PROGRESS", i.key + "\\(\\)", i.value, NOTHING, i.key);
         }
+        assertFalse(is_file(local), "no local file is created");
+        # these two answer from what is known
+        assertTrue(sc.isAlive(Timeout));
+        assertTrue(sc.isAliveEx(Timeout));
+        date elapsed = now_us() - start;
+        assertTrue(elapsed < NoWait, sprintf("the calls took %y", elapsed));
+        # the operation goes on as if nothing had been called
+        resume("paused");
+        # an answer that was not read yet stays for the operation
+        assertTrue(Socket::poll((info,), 30s).val(), "the file's data arrives");
+        assertTrue(sc.isAlive(Timeout), "data in the socket");
+        while (info = op.continuePoll()) {
+            Socket::poll((info,), 30s);
+        }
+        assertTrue(op.goalReached());
+        assertEq(2000000, op.getOutput().size());
+        assertTrue(sc.isAliveEx(30s));
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
     }
 
-    pollLostTest() {
-        # the call closes the connection, while the poll operation has a file open
-        hash<string, code> calls = {
-            "isAlive": sub (SFTPClient sc) { assertFalse(sc.isAlive(Timeout)); },
-            "stat": sub (SFTPClient sc) { assertThrows("SFTPCLIENT-TIMEOUT", \sc.stat(), ("/10-10-a", Timeout)); },
-        };
-        foreach hash<auto> i in (calls.pairIterator()) {
-            foreach bool abort in (False, True) {
-                string label = i.key + (abort ? ", abort" : ", continue");
-                SFTPClient sc = getClient();
-                on_exit sc.disconnect();
-                sc.connect(30s);
-                setState("lost", sprintf("silent %d\n", Read));
-                AbstractPollOperation op = sc.startPollGetFile("/0-200000-a");
-                pollUntilRead(op);
-                date start = now_us();
-                i.value(sc);
-                date elapsed = now_us() - start;
-                resume("silent");
-                assertTrue(elapsed < Limit, sprintf("%s took %y", label, elapsed));
-                if (abort) {
-                    op.abort();
-                } else {
-                    assertThrows("SSH2-ERROR", "closed by another call", \op.continuePoll());
-                }
-                assertFalse(op.goalReached(), label);
-                assertEq(2, sc.listFull("/", 30s).size(), label + ": the client works afterwards");
+    pollAliveTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        # there is no session yet
+        AbstractPollOperation op = sc.startPollGetFile("/0-200000-a");
+        assertFalse(sc.isAlive(Timeout), "not started");
+        assertFalse(sc.isAliveEx(Timeout), "not started");
+        # the socket is connected, and there is no SFTP session yet
+        while (op.getState() != "ssh-handshake") {
+            *hash<SocketPollInfo> info = op.continuePoll();
+            if (!info) {
+                throw "TEST-ERROR", "the poll operation did not wait in the SSH handshake";
+            }
+            if (op.getState() != "ssh-handshake") {
+                Socket::poll((info,), 30s);
             }
         }
+        assertFalse(sc.isAlive(Timeout), "SSH handshake");
+        assertFalse(sc.isAliveEx(Timeout), "SSH handshake");
+        op.abort();
+        # the server closes the connection when it is asked for the data of the file
+        sc.connect(30s);
+        op = sc.startPollGetFile("/0-200000-a");
+        setState("lost", sprintf("closed %d\n", Read));
+        *hash<SocketPollInfo> info = pollUntilRead(op);
+        # what the server has sent before is not read by the check: it stays for the operation
+        assertTrue(Socket::poll((info,), 30s).val(), "the end of the connection arrives");
+        assertFalse(sc.isAlive(Timeout), "closed");
+        assertFalse(sc.isAliveEx(Timeout), "closed");
+        assertThrows("SSH2-ERROR", sub () {
+            while (info = op.continuePoll()) {
+                Socket::poll((info,), 5s);
+            }
+        });
+        unlink(state + "/lost");
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
     }
 
     pollReconnectTest() {
@@ -573,12 +609,16 @@ class SftpLostConnectionTest inherits QUnit::Test {
         SFTPClient sc = getClient();
         on_exit sc.disconnect();
         sc.connect(30s);
-        setState("lost", sprintf("silent %d\n", Stat));
+        setState("lost", sprintf("closed %d\n", Stat));
         AbstractPollOperation op = sc.startPollGetFile("/0-200000-a");
         *hash<SocketPollInfo> info = op.continuePoll();
-        assertEq("sftp-stat", op.getState());
-        assertFalse(sc.isAlive(Timeout));
-        resume("silent");
+        # the server can close the connection before the first step returns, which then starts the new one
+        if (op.getState() == "sftp-stat") {
+            assertTrue(Socket::poll((info,), 30s).val(), "the end of the connection arrives");
+        } else {
+            assertRegex("^ssh-", op.getState());
+        }
+        unlink(state + "/lost");
         while (info = op.continuePoll()) {
             Socket::poll((info,), 30s);
         }

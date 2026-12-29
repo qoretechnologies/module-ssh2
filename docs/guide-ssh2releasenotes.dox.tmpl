@@ -34,8 +34,9 @@
         of @ref Qore::SSH2::SFTPClient::startPollGetFile() "SFTPClient::startPollGetFile()", which waited forever.
       - A call whose thread is cancelled while it waits for the server ends at once; it could go on forever and keep the
         client locked.
-      - Another call on the client during such an operation, ex: \c SFTPClient::stat(), no longer lets its next step wait
-        for the server.  If the other call loses the connection, the next step raises an exception.
+      - Another call on the client during such an operation, ex: \c SFTPClient::stat(), raises \c SSH2-POLL-IN-PROGRESS, as
+        documented; it sent its request before, and the next step of the operation could wait for the server.
+        \c isAlive() and \c isAliveEx() send no request then: they answer from what is known about the connection.
 
     @section ssh2v221 ssh2 Module Version 2.2.1
     - The @ref ssh2connectionsintro "Ssh2Connections" module no longer loads the SftpPollerUtil module, which creates

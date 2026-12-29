@@ -26,6 +26,7 @@ which it happens, ex: "silent 12" for the first SSH_FXP_READDIR:
 - "frozen": sshd is stopped, too, so that nothing at all is answered, as with a network that is gone
 - "closed": sshd is killed, so that the connection is closed
 - "exit": the server ends, while the SSH connection stays
+- "paused": nothing is lost; the request is answered when the test has written a byte to the FIFO "resume"
 With "-after" at its end, ex: "frozen-after", the connection is lost after the request has been answered,
 when the test has written a byte to the FIFO "go".
 A third word "tell" lets the server write a byte to the FIFO "arrived" when the connection is lost.
@@ -189,7 +190,12 @@ def lose_connection(ptype, answered):
     finally:
         if how == "frozen":
             os.kill(sshd, signal.SIGCONT)
-    sys.exit(0)
+    if how != "paused":
+        sys.exit(0)
+    # the byte for the test stays in its FIFO, which the test has open
+    if tell:
+        os.close(arrived)
+    os.close(fifo)
 
 
 ptype = 0

@@ -171,11 +171,18 @@ protected:
     DLLLOCAL virtual ~SFTPClient();
     DLLLOCAL virtual void deref(ExceptionSink*) override;
 
-    //! makes a connection if there is none or if the server has closed it
-    /** @return 0 for a connection that answers, -1 if an exception was raised; a connection on which the server does not
+    //! makes a connection if there is none or if the server has closed it; refused while a poll operation is running
+    /** @param meth the name of the method that is called, for the error
+        @param timeout_ms the time that the server has for each answer
+        @param xsink for the exception
+
+        @return 0 for a connection that answers, -1 if an exception was raised; a connection on which the server does not
         answer in time is closed and raises \c SFTPCLIENT-TIMEOUT: the next call makes a new one
     */
-    DLLLOCAL int sftpEnsureConnectedUnlocked(int timeout_ms, ExceptionSink* xsink);
+    DLLLOCAL int sftpEnsureConnectedUnlocked(const char* meth, int timeout_ms, ExceptionSink* xsink);
+
+    //! returns true if the server has closed the connection's socket or it has an error; reads and waits for nothing
+    DLLLOCAL bool socketClosedByServerUnlocked() const;
 
     //! returns true if the server ended the SFTP service while the connection can still be there
     /** libssh2 asks to wait for an answer in this case, although none can come */
