@@ -296,8 +296,8 @@
           "message": "SFTPサーバーにファイルを送信します"
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.desc": {
-          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` for replacement or `hosted-immutable` for enforced no-replace. Reconcile an `indeterminate` receipt before retrying.",
-          "message": "非公開の一時ファイルを公開する前に、長さと任意の作成者ダイジェストを検証します。置換する場合は `openssh-posix`、置換を禁止する場合は `hosted-immutable` を選択します。結果が `indeterminate` の場合は再試行の前に実際の状態を確認してください。"
+          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` to replace an existing file, or to refuse it with `no-replace`, or `hosted-immutable` for files that no one can replace. Reconcile an `indeterminate` receipt before retrying.",
+          "message": "非公開の一時ファイルを公開する前に、長さと任意の作成者ダイジェストを検証します。既存のファイルを置換する場合、または `no-replace` で置換を拒否する場合は `openssh-posix`、誰も置換できないファイルには `hosted-immutable` を選択します。結果が `indeterminate` の場合は再試行の前に実際の状態を確認してください。"
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.display_name": {
           "source": "Publish verified file",

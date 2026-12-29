@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 %modern
 %prepend-module-path "${SCRIPT_DIR}/../../qlib"
-%requires ssh2
+%requires ssh2 >= 2.3
 %requires QUnit
 %exec-class ExchangeTest
 
@@ -48,14 +48,27 @@ class ExchangeTest inherits QUnit::Test {
         addTestCase("cancellation at a download barrier", \cancelDownload());
         addTestCase("uncertain commit and unsupported endpoint", \uncertain());
         addTestCase("enforced concurrent no-replace", \concurrent());
+        addTestCase("no-replace with OpenSSH", \noReplace());
+        addTestCase("no-replace with OpenSSH: a server without hard links", \noHardLinks());
+        addTestCase("no-replace with OpenSSH: two publishers", \noReplaceRace());
+        addTestCase("no-replace with OpenSSH: failed and lost requests", \noReplaceFailures());
+        addTestCase("no-replace with OpenSSH: no answer to the end of a channel", \noReplaceClose());
+        addTestCase("a limit of directory entries", \listLimit());
         set_return_value(main());
     }
-    private SFTPClient client() {
-        SFTPClient c(ENV.EXCHANGE_URI);
+    private SFTPClient client(string uri = ENV.EXCHANGE_URI) {
+        SFTPClient c(uri);
         c.setKnownHostsFile(root + "/known_hosts");
         c.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
         c.setUseAgent(False);
         c.setKeys(root + "/client");
+        return c;
+    }
+    # returns a client that is connected already, for a publication with a short time limit that has to run out: the
+    # time for the connection depends on the load of the host
+    private SFTPClient connected() {
+        SFTPClient c = client();
+        c.connect();
         return c;
     }
     private hash<SftpExchangeSpec> spec(int length, *string sha) {
@@ -116,6 +129,14 @@ class ExchangeTest inherits QUnit::Test {
         assertEq("failed", stalled.outcome);
         assertEq("prior", ReadOnlyFile::readTextFile(remote));
         fault("");
+        # the server refuses to replace a directory
+        hash<SftpExchangeSpec> over_dir = spec(1);
+        over_dir.remote_path = root + "/directory";
+        mkdir(over_dir.remote_path);
+        hash<SftpExchangeReceipt> refused = c.publishVerified(new BinaryInputStream(<01>), over_dir);
+        assertEq("failed", refused.outcome, sprintf("%y", refused));
+        assertNothing(hlstat(refused.staging_path));
+        assertTrue(is_dir(over_dir.remote_path));
         foreach hash<SftpExchangeSpec> s in (spec(0), spec(2), spec(1, strmul("0", 64))) {
             assertEq("failed", c.publishVerified(new BinaryInputStream(<01>), s).outcome);
         }
@@ -186,8 +207,8 @@ class ExchangeTest inherits QUnit::Test {
         SFTPClient c = client();
         assertEq("unsupported", c.publishVerified(new BinaryInputStream(<aa>), s).outcome);
         fault("drop-commit");
-        c = client();
-        hash<SftpExchangeReceipt> r = c.publishVerified(new BinaryInputStream(<aa>), s, 2s);
+        c = connected();
+        hash<SftpExchangeReceipt> r = c.publishVerified(new BinaryInputStream(<aa>), s, 5s);
         assertEq("indeterminate", r.outcome, sprintf("%y", r));
         assertEq(<aa>, ReadOnlyFile::readBinaryFile(remote));
         assertEq(digest("sha256", <aa>).toHex(), r.version);
@@ -239,5 +260,327 @@ class ExchangeTest inherits QUnit::Test {
         assertEq("a", ReadOnlyFile::readTextFile(local));
         assertEq(0600, hstat(local).mode & 0777);
         fault("");
+    }
+
+    # returns the agreement for a publication that replaces nothing
+    private hash<SftpExchangeSpec> newSpec(string name, int length, *string sha) {
+        hash<SftpExchangeSpec> s = spec(length, sha);
+        s.collision_policy = "no-replace";
+        s.remote_path = root + "/in/" + name;
+        return s;
+    }
+
+    # checks that a publication was refused as the final path exists, and that its stage is gone
+    private assertExists(hash<SftpExchangeReceipt> r, string msg) {
+        assertEq(("failed", "SFTP-EXCHANGE-EXISTS"), (r.outcome, r.error), sprintf("%s: %y", msg, r));
+        assertNothing(hlstat(r.staging_path), msg);
+    }
+
+    private noReplace() {
+        fault("");
+        SFTPClient c = client();
+        hash<SftpExchangeSpec> s = newSpec("new", 3);
+        hash<SftpExchangeReceipt> r = c.publishVerified(new BinaryInputStream(binary("abc")), s);
+        assertEq(("confirmed", NOTHING, "no-replace"), (r.outcome, r.error, r.collision_policy), sprintf("%y", r));
+        assertEq("abc", ReadOnlyFile::readTextFile(s.remote_path));
+        assertNothing(hlstat(r.staging_path));
+
+        # an existing file stays as it is, also if the content is the same
+        int inode = hstat(s.remote_path).inode;
+        foreach string content in ("xyz", "abc") {
+            assertExists(c.publishVerified(new BinaryInputStream(binary(content)), s), content);
+            assertEq("abc", ReadOnlyFile::readTextFile(s.remote_path), content);
+            assertEq(inode, hstat(s.remote_path).inode, content);
+        }
+
+        # an empty file, new and existing
+        s = newSpec("empty", 0, digest("sha256", "").toHex());
+        assertEq("confirmed", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
+        assertEq(0, hstat(s.remote_path).size);
+        assertExists(c.publishVerified(new BinaryInputStream(binary()), s), "empty");
+        s.length = 1;
+        remove s.sha256;
+        assertExists(c.publishVerified(new BinaryInputStream(<01>), s), "over an empty file");
+        assertEq(0, hstat(s.remote_path).size);
+
+        # a link without a target and a directory
+        s = newSpec("dangling", 1);
+        symlink(root + "/in/nowhere", s.remote_path);
+        assertExists(c.publishVerified(new BinaryInputStream(<01>), s), "link");
+        assertEq(root + "/in/nowhere", readlink(s.remote_path));
+        assertNothing(hlstat(root + "/in/nowhere"));
+        s = newSpec("directory", 1);
+        mkdir(s.remote_path);
+        assertExists(c.publishVerified(new BinaryInputStream(<01>), s), "directory");
+        assertTrue(is_dir(s.remote_path));
+
+        # the other policy still replaces
+        s = newSpec("new", 3);
+        s.collision_policy = "replace";
+        assertEq("confirmed", c.publishVerified(new BinaryInputStream(binary("xyz")), s).outcome);
+        assertEq("xyz", ReadOnlyFile::readTextFile(s.remote_path));
+
+        # others can replace the file, so it is acquired only with the digest of the producer
+        s = newSpec("new", 3);
+        r = c.acquireVerified(s, local);
+        assertEq(("failed", "SFTP-EXCHANGE-ARG"), (r.outcome, r.error));
+        s.sha256 = digest("sha256", "xyz").toHex();
+        assertEq("confirmed", c.acquireVerified(s, local).outcome);
+        assertEq("xyz", ReadOnlyFile::readTextFile(local));
+
+    }
+
+    # a server that cannot create hard links could replace a file, so it is refused
+    private noHardLinks() {
+        # without the extension nothing is written, and the input is not read
+        foreach string mode in ("no-extension", "no-hardlink") {
+            fault(mode);
+            hash<SftpExchangeSpec> s = newSpec(mode, 1);
+            hash<SftpExchangeReceipt> r = client().publishVerified(new GeneratedInput(1, nothing sub() {
+                throw "UNEXPECTED-READ";
+            }), s);
+            assertEq(("unsupported", "SFTP-EXCHANGE-NO-LINKS"), (r.outcome, r.error), sprintf("%s: %y", mode, r));
+            assertNothing(hlstat(s.remote_path), mode);
+            assertNothing(hlstat(r.staging_path), mode);
+        }
+
+        # a server that allows one channel for each connection
+        fault("");
+        hash<SftpExchangeSpec> single = newSpec("single", 1);
+        SFTPClient one = client(ENV.EXCHANGE_SINGLE_URI);
+        hash<SftpExchangeReceipt> refused = one.publishVerified(new GeneratedInput(1, nothing sub() {
+            throw "UNEXPECTED-READ";
+        }), single);
+        assertEq(("unsupported", "SFTP-EXCHANGE-NO-LINKS"), (refused.outcome, refused.error),
+            sprintf("%y", refused));
+        assertRegex("second channel", refused.detail);
+        assertNothing(hlstat(single.remote_path));
+        assertNothing(hlstat(refused.staging_path));
+        # the client works as before
+        single.collision_policy = "replace";
+        assertEq("confirmed", one.publishVerified(new BinaryInputStream(<01>), single).outcome);
+
+        # the other policy does not need it
+        fault("no-hardlink");
+        hash<SftpExchangeSpec> s = newSpec("replaced", 1);
+        s.collision_policy = "replace";
+        assertEq("confirmed", client().publishVerified(new BinaryInputStream(<01>), s).outcome);
+
+        # a file system without hard links: no permission, failure, operation not supported
+        foreach int status in (3, 4, 8) {
+            fault("no-links-" + status);
+            string msg = "status " + status;
+            s = newSpec("no-links-" + status, 1);
+            hash<SftpExchangeReceipt> r = client().publishVerified(new BinaryInputStream(<01>), s);
+            assertEq(("unsupported", "SFTP-EXCHANGE-NO-LINKS"), (r.outcome, r.error), sprintf("%s: %y", msg, r));
+            assertNothing(hlstat(s.remote_path), msg);
+            assertNothing(hlstat(r.staging_path), msg);
+            assertNothing(hlstat(r.staging_path + ".link"), msg);
+
+            # an existing file, and a link without a target, are reported as such
+            symlink(root + "/in/nowhere", s.remote_path);
+            assertExists(client().publishVerified(new BinaryInputStream(<01>), s), msg);
+            assertEq(root + "/in/nowhere", readlink(s.remote_path), msg);
+        }
+
+        # two publishers of one name: none of them succeeds
+        fault("no-links-3");
+        s = newSpec("no-links-race", 1);
+        map assertEq("unsupported", $1.outcome, sprintf("%y", $1)), publishTogether(s).values();
+        assertNothing(hlstat(s.remote_path));
+        fault("");
+
+        # a directory where this client may not create files is no missing hard link
+        s = newSpec("closed/file", 1);
+        mkdir(root + "/in/closed", 0555);
+        on_exit chmod(root + "/in/closed", 0755);
+        hash<SftpExchangeReceipt> r = client().publishVerified(new BinaryInputStream(<01>), s);
+        assertEq(("failed", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%y", r));
+        assertRegex("SFTP 3", r.detail);
+        assertNothing(hlstat(r.staging_path));
+        assertNothing(hlstat(r.staging_path + ".link"));
+    }
+
+    # publishes files of 1 and 2 bytes with the same name at the same time; returns the receipts by size
+    private hash<string, hash<SftpExchangeReceipt>> publishTogether(hash<SftpExchangeSpec> s) {
+        Counter ready(2);
+        Counter done(2);
+        hash<string, hash<SftpExchangeReceipt>> results;
+        Mutex lck();
+        foreach int size in (1, 2) {
+            # each thread has its own variables
+            hash<SftpExchangeSpec> mine = s;
+            mine.length = size;
+            background sub() {
+                on_exit done.dec();
+                bool waited;
+                # a publisher that fails before that does not keep the other one waiting
+                on_exit if (!waited) {
+                    ready.dec();
+                }
+                # both have written their stage before one of them ends it
+                GeneratedInput input(mine.length, nothing sub() {
+                    waited = True;
+                    ready.dec();
+                    ready.waitForZero();
+                });
+                hash<SftpExchangeReceipt> r = client().publishVerified(input, mine);
+                AutoLock al(lck);
+                results{mine.length} = r;
+            }();
+        }
+        done.waitForZero();
+        # a publisher that ends with an exception has no receipt
+        assertEq(2, results.size(), sprintf("%y", results));
+        return results;
+    }
+
+    private noReplaceRace() {
+        fault("");
+        # earlier test cases can leave a stage behind when they break the connection
+        Dir stages();
+        stages.chdir(root + "/stage");
+        list<string> before = stages.listFiles();
+        for (int round = 0; round < 10; ++round) {
+            hash<SftpExchangeSpec> s = newSpec("race-" + round, 1);
+            hash<string, hash<SftpExchangeReceipt>> results = publishTogether(s);
+            list<hash<SftpExchangeReceipt>> won = select results.values(), $1.outcome == "confirmed";
+            assertEq(1, won.size(), sprintf("%d: %y", round, results));
+            assertExists((select results.values(), $1.outcome != "confirmed")[0], "race " + round);
+            assertEq(won[0].length, hstat(s.remote_path).size);
+        }
+        assertEq(before, stages.listFiles());
+    }
+
+    private noReplaceFailures() {
+        # a link that fails for another reason, also if the connection ends while the final path is checked
+        foreach string mode in ("link-error", "link-error-drop") {
+            fault(mode);
+            hash<SftpExchangeSpec> s = newSpec(mode, 1);
+            hash<SftpExchangeReceipt> r = connected().publishVerified(new BinaryInputStream(<01>), s,
+                mode == "link-error" ? 60s : 5s);
+            assertEq(("failed", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%s: %y", mode, r));
+            assertRegex("SFTP 4", r.detail, mode);
+            assertNothing(hlstat(s.remote_path), mode);
+            if (mode == "link-error") {
+                assertNothing(hlstat(r.staging_path), mode);
+                assertNothing(hlstat(r.staging_path + ".link"), mode);
+            }
+        }
+        fault("");
+        hash<SftpExchangeSpec> s = newSpec("missing/file", 1);
+        hash<SftpExchangeReceipt> r = client().publishVerified(new BinaryInputStream(<01>), s);
+        assertEq(("failed", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%y", r));
+        assertNothing(hlstat(r.staging_path));
+
+        # no answer to the request, as the channel or the connection ends, or a wrong one: the file can be there or not
+        # {fault, the file is there}
+        foreach list<auto> i in (("drop-link", True), ("lose-link", False), ("kill-link", True),
+                ("bad-reply", True), ("lost-link-6", True), ("lost-link-7", True)) {
+            fault(i[0]);
+            s = newSpec(i[0], 1);
+            r = connected().publishVerified(new BinaryInputStream(<01>), s);
+            assertEq(("indeterminate", "SFTP-EXCHANGE-IO"), (r.outcome, r.error), sprintf("%s: %y", i[0], r));
+            assertEq(i[1], is_file(s.remote_path), i[0]);
+            assertTrue(is_file(r.staging_path), i[0]);
+        }
+
+        # the file is published when the connection breaks at the removal of the stage
+        fault("kill-remove");
+        s = newSpec("kill-remove", 1);
+        r = client().publishVerified(new BinaryInputStream(<01>), s);
+        assertEq(("confirmed", NOTHING), (r.outcome, r.error), sprintf("%y", r));
+        assertEq(<01>, ReadOnlyFile::readBinaryFile(s.remote_path));
+        assertTrue(is_file(r.staging_path));
+        fault("");
+
+        # after a failure, and after a success, the same client publishes again
+        SFTPClient c = client();
+        assertExists(c.publishVerified(new BinaryInputStream(<01>), s), "again");
+        # two channels each, together more than the server allows at the same time (10)
+        map assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), newSpec("again-" + $1, 1)).outcome,
+            "again " + $1), xrange(0, 6);
+    }
+
+    # the first channel, which only asks for the extension, is closed before the upload; the server does not answer that
+    private noReplaceClose() {
+        # {fault, time limit, error}
+        foreach list<auto> i in (("hold-close", 5s, "SFTPCLIENT-TIMEOUT"),
+                ("hold-close-tell", 60s, "THREAD-CANCELLED")) {
+            fault("");
+            SFTPClient c = client(ENV.EXCHANGE_RELAY_URI);
+            c.connect();
+            fault(i[0]);
+            hash<SftpExchangeSpec> s = newSpec(i[0], 1);
+            Counter done(1);
+            hash<SftpExchangeReceipt> r;
+            bool read;
+            int tid = background sub() {
+                on_exit done.dec();
+                r = c.publishVerified(new GeneratedInput(1, nothing sub() {
+                    read = True;
+                }), s, i[1]);
+            }();
+            if (i[2] == "THREAD-CANCELLED") {
+                # the client waits for the answer
+                FileInputStream ready(root + "/gate-ready");
+                assertEq(<01>, ready.read(1));
+                assertTrue(cancel_thread(tid, "cancel verified publication"));
+            }
+            done.waitForZero();
+            assertEq(("failed", i[2]), (r.outcome, r.error), sprintf("%s: %y", i[0], r));
+            assertNothing(read, i[0]);
+            assertNothing(hlstat(s.remote_path), i[0]);
+            assertNothing(hlstat(r.staging_path), i[0]);
+
+            # the same client can connect again
+            fault("");
+            assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), s).outcome, i[0]);
+        }
+    }
+
+    private listLimit() {
+        fault("");
+        string dir = root + "/entries";
+        mkdir(dir);
+        map write(dir + "/" + $1, $1), ("a", "b", "c");
+        mkdir(dir + "/d");
+        symlink("a", dir + "/e");
+        SFTPClient c = client();
+        # OpenSSH sends "." and ".." as well
+        hash<string, code> calls = {
+            "list": int sub (*int max) {
+                hash<SftpDirInfo> h = c.list(dir, NOTHING, max);
+                return h.files.size() + h.directories.size() + h.links.size();
+            },
+            "listFull": int sub (*int max) {
+                return c.listFull(dir, NOTHING, max).size();
+            },
+            "listExchangeDirectory": int sub (*int max) {
+                return c.listExchangeDirectory(dir, "openssh-posix", NOTHING, NOTHING, max).size();
+            },
+        };
+        foreach hash<auto> i in (calls.pairIterator()) {
+            code call = i.value;
+            assertEq((7, 7, 7), (call(), call(7), call(8)), i.key);
+            foreach int max in (6, 1) {
+                assertThrows("SFTPCLIENT-LIST-LIMIT", sprintf("%d entries", max), call, max, i.key);
+            }
+            foreach int max in (0, -1) {
+                assertThrows("SFTPCLIENT-LIST-ARG", "at least 1", call, max, i.key);
+            }
+            # the client can be used afterwards
+            assertEq(7, call(7), i.key);
+        }
+        # more entries than one answer of the server has
+        string many = root + "/many";
+        mkdir(many);
+        map write(many + "/file-" + $1, ""), xrange(500);
+        Dir files();
+        files.chdir(many);
+        assertEq(500, files.listFiles().size());
+        assertEq(502, c.listFull(many, NOTHING, 502).size());
+        assertThrows("SFTPCLIENT-LIST-LIMIT", "501 entries", \c.listFull(), (many, NOTHING, 501));
+        assertEq(500, c.list(many, NOTHING, 502).files.size());
     }
 }

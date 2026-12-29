@@ -32,6 +32,7 @@
 #include <utility>
 #include <cstring>
 #include <chrono>
+#include <vector>
 #include <sys/types.h>
 #ifdef HAVE_PWD_H
 #include <pwd.h>
@@ -57,6 +58,39 @@ static const char *SSH2CLIENT_NOT_CONNECTED = "SSH2CLIENT-NOT-CONNECTED";
 static const char *SSH2CLIENT_CONNECT_ERROR = "SSH2CLIENT-CONNECT-ERROR";
 const char *SSH2_ERROR = "SSH2-ERROR";
 const char *SSH2_CONNECTED = "SSH2-CONNECTED";
+
+#ifdef HAVE_PWD_H
+//! the name and the home directory of the user that runs the process
+struct Ssh2ProcessUser {
+    std::string name;
+    std::string home;
+};
+
+//! Looks up the user that runs the process; returns false if there is no entry for it
+/** Clients are created in any thread, so the entry is read with getpwuid_r() into a buffer of this call: the data that
+    getpwuid() returns is shared by all threads.
+*/
+static bool ssh2_get_process_user(Ssh2ProcessUser& user) {
+    // the largest entry that is read
+    constexpr size_t max_size = 1024 * 1024;
+    std::vector<char> buf(1024);
+    struct passwd entry;
+    struct passwd* found = nullptr;
+    int rc;
+    while ((rc = getpwuid_r(getuid(), &entry, buf.data(), buf.size(), &found)) == EINTR
+            || (rc == ERANGE && buf.size() < max_size)) {
+        if (rc == ERANGE) {
+            buf.resize(buf.size() * 2);
+        }
+    }
+    if (rc || !found || !found->pw_name) {
+        return false;
+    }
+    user.name = found->pw_name;
+    user.home = found->pw_dir ? found->pw_dir : "";
+    return true;
+}
+#endif
 
 std::string mode2str(const int mode) {
     std::string ret=std::string("----------");
@@ -646,15 +680,15 @@ void SSH2Client::setKeysIntern() {
         return;
     }
     // prefill the user and 'estimate' the key files for rsa
-    struct passwd* usrpwd = getpwuid(getuid());
-    //printd(5, "SSH2Client::setKeysIntern() usrpwd: %p (sshuser: '%s')\n", usrpwd, sshuser.c_str());
+    Ssh2ProcessUser user;
+    bool found = ssh2_get_process_user(user);
 
     // set the keys automatically from the current user's information if there is no explicit user (in which case the
     // current user will be set automatically) or if the explicit user is the same as the current user
-    if (usrpwd && (sshuser.empty() || sshuser == usrpwd->pw_name)) {
+    if (found && (sshuser.empty() || sshuser == user.name)) {
         // only set keys if the current user has access to the filesystem
         if (!(getProgram()->getParseOptions() & PO_NO_FILESYSTEM)) {
-            sshkeys_priv = usrpwd->pw_dir;
+            sshkeys_priv = user.home;
             sshkeys_priv += "/.ssh/id_rsa";
             if (!ssh2_fs_access_allowed_quiet(sshkeys_priv.c_str(), QSEC_READ,
                     "auto-discovering SSH private key file")) {
@@ -668,7 +702,7 @@ void SSH2Client::setKeysIntern() {
                 return;
             }
             printd(5, "SSH2Client::setKeysIntern() set priv: '%s'\n", sshkeys_priv.c_str());
-            sshkeys_pub = usrpwd->pw_dir;
+            sshkeys_pub = user.home;
             sshkeys_pub += "/.ssh/id_rsa.pub";
             if (!ssh2_fs_access_allowed_quiet(sshkeys_pub.c_str(), QSEC_READ,
                     "auto-discovering SSH public key file")) {
@@ -687,7 +721,7 @@ void SSH2Client::setKeysIntern() {
             auto_key_files = true;
         }
         if (sshuser.empty()) {
-            sshuser = usrpwd->pw_name;
+            sshuser = user.name;
             auto_user = true;
         }
     }
@@ -745,8 +779,9 @@ int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
 #ifdef HAVE_PWD_H
     // the SSH agent needs the user name also if there are no key files
     if (sshuser.empty()) {
-        if (struct passwd* usrpwd = getpwuid(getuid())) {
-            sshuser = usrpwd->pw_name;
+        Ssh2ProcessUser user;
+        if (ssh2_get_process_user(user)) {
+            sshuser = user.name;
             auto_user = true;
         }
     }
@@ -805,9 +840,9 @@ void SSH2Client::setKnownHostsIntern() {
     // the known_hosts file belongs to the local OS user running the program, not the remote SSH
     // user, so it is resolved independently of sshuser; the file does not need to exist (it will be
     // created on first use with the default SSH2_HOSTKEY_TOFU policy)
-    struct passwd* usrpwd = getpwuid(getuid());
-    if (usrpwd && usrpwd->pw_dir && usrpwd->pw_dir[0]) {
-        known_hosts_file = usrpwd->pw_dir;
+    Ssh2ProcessUser user;
+    if (ssh2_get_process_user(user) && !user.home.empty()) {
+        known_hosts_file = user.home;
         known_hosts_file += "/.ssh/known_hosts";
         printd(5, "SSH2Client::setKnownHostsIntern() set default known_hosts file: '%s'\n", known_hosts_file.c_str());
     }

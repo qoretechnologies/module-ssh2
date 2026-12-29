@@ -136,8 +136,8 @@
           "message": "Publish a complete file over SFTP"
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.desc": {
-          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` for replacement or `hosted-immutable` for enforced no-replace. Reconcile an `indeterminate` receipt before retrying.",
-          "message": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` for replacement or `hosted-immutable` for enforced no-replace. Reconcile an `indeterminate` receipt before retrying."
+          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` to replace an existing file, or to refuse it with `no-replace`, or `hosted-immutable` for files that no one can replace. Reconcile an `indeterminate` receipt before retrying.",
+          "message": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` to replace an existing file, or to refuse it with `no-replace`, or `hosted-immutable` for files that no one can replace. Reconcile an `indeterminate` receipt before retrying."
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.option.cHJvZmlsZQ.display_name": {
           "source": "Endpoint profile",

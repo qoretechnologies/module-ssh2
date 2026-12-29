@@ -259,6 +259,7 @@ class Ssh2ClientTest inherits QUnit::Test {
         uri = m_options.uri ?? shift ARGV ?? sprintf("%s@localhost", getusername());
 
         addTestCase("Ssh2Client test", \ssh2ClientTest());
+        addTestCase("Clients created in several threads test", \concurrentCreationTest());
         addTestCase("Host key info test", \hostKeyInfoTest());
         addTestCase("Known hosts TOFU test", \knownHostsTofuTest());
         addTestCase("Known hosts reject test", \knownHostsRejectTest());
@@ -516,6 +517,64 @@ class Ssh2ClientTest inherits QUnit::Test {
         delete sc;
         assertThrows("SSH2-CHANNEL-ERROR", "already been closed", \chan.exec(), "true");
         assertThrows("SSH2-CHANNEL-ERROR", "already been closed", \chan.close());
+    }
+
+    # each new client looks up the user of the process, in whatever thread it is created
+    concurrentCreationTest() {
+        *string default_file = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile();
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_file);
+
+        # the user name is set if there is a key file for it
+        hash<auto> user = getpwuid2(getuid());
+        *string name = is_readable(user.pw_dir + "/.ssh/id_rsa") && is_readable(user.pw_dir + "/.ssh/id_rsa.pub")
+            ? user.pw_name
+            : NOTHING;
+        list<*string> expected = (name, user.pw_dir + "/.ssh/known_hosts");
+        const int Threads = 8;
+        const int Clients = 250;
+        Counter ready(Threads);
+        Counter done(Threads);
+        Mutex lck();
+        int created = 0;
+        int connected = 0;
+        list<auto> wrong = ();
+        for (int i = 0; i < Threads; ++i) {
+            background sub () {
+                on_exit done.dec();
+                int count = 0;
+                list<auto> bad = ();
+                bool is_connected = False;
+                ready.dec();
+                ready.waitForZero();
+                try {
+                    for (int j = 0; j < Clients; ++j) {
+                        SSH2Base client = j % 2 ? new SFTPClient("localhost") : new SSH2Client("localhost");
+                        list<*string> found = (client.getUser(), client.getKnownHostsFile());
+                        if (found != expected) {
+                            push bad, found;
+                        }
+                        ++count;
+                    }
+                    SFTPClient client(uri);
+                    client.setKnownHostsFile(known_hosts);
+                    setPrivateKey(client);
+                    client.connect(timeout);
+                    # a request that the server answers
+                    is_connected = exists client.stat(".");
+                } catch (hash<ExceptionInfo> ex) {
+                    push bad, ex.err + ": " + ex.desc;
+                }
+                AutoLock al(lck);
+                created += count;
+                connected += is_connected ? 1 : 0;
+                wrong += bad;
+            }();
+        }
+        done.waitForZero();
+        assertEq((), wrong);
+        assertEq(Threads * Clients, created);
+        assertEq(Threads, connected);
     }
 
     hostKeyInfoTest() {
@@ -1370,7 +1429,7 @@ class Ssh2ClientTest inherits QUnit::Test {
         return NOTHING;
     }
 
-    private setPrivateKey(SSH2Client client) {
+    private setPrivateKey(SSH2Base client) {
         *string priv_key_path = getPrivateKeyPath();
         if (priv_key_path) {
             client.setKeys(priv_key_path);

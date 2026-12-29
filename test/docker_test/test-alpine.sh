@@ -78,5 +78,8 @@ for test in test/*.qtest; do
     gosu qore:qore qore $test -vv
 done
 
+# the exchange suites start an SSH server of their own as the test user
+gosu qore:qore python3 test/atomic-exchange/run.py --build build
+
 # ... and they still do once the tests have run
 ${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/build gosu qore:qore
