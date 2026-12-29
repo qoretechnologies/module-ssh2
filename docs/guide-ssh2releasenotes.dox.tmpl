@@ -21,6 +21,19 @@
     - @ref Qore::SSH2::SSH2Client::scpGet() "SSH2Client::scpGet()" with an output stream writes only the data of the file;
       a zero byte that belongs to the protocol came after it before, and the call could wait until its timeout after the
       end of the data.  It raises \c SSH2CLIENT-SCPGET-ERROR if the server cannot send the whole file.
+    - Fixed: a call on a lost connection could take several times its timeout, and at least a minute with a short one, or
+      never end when a channel was closed, as closing the connection waited for the server again.  An error now comes at
+      the latest one timeout after the server's last answer; see @ref ssh2timeouts
+      (<a href="https://github.com/qoretechnologies/qore/issues/10425">qore issue 10425</a>):
+      - \c SFTPClient methods check an existing connection with the timeout of the call.  If the server does not answer,
+        the call raises \c SFTPCLIENT-TIMEOUT, and the next call makes a new connection.
+      - @ref Qore::SSH2::SFTPClient::isAlive() "SFTPClient::isAlive()" and
+        @ref Qore::SSH2::SFTPClient::isAliveEx() "SFTPClient::isAliveEx()" observe their timeout, which was ignored.  The
+        default is now 60 seconds; it was documented as 60 milliseconds.
+      - If the server ends the SFTP service while the connection stays, the call fails at once; so does an operation
+        of @ref Qore::SSH2::SFTPClient::startPollGetFile() "SFTPClient::startPollGetFile()", which waited forever.
+      - Another call on the client during such an operation, ex: \c SFTPClient::stat(), no longer lets its next step wait
+        for the server.  If the other call loses the connection, the next step raises an exception.
 
     @section ssh2v221 ssh2 Module Version 2.2.1
     - The @ref ssh2connectionsintro "Ssh2Connections" module no longer loads the SftpPollerUtil module, which creates

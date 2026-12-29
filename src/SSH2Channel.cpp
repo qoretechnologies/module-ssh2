@@ -56,6 +56,11 @@ void SSH2Channel::destructor() {
     }
 }
 
+void SSH2Channel::closeUnlocked(int timeout_ms) {
+    parent->releaseUnlocked([this] () { return libssh2_channel_free(channel); }, timeout_ms);
+    channel = nullptr;
+}
+
 int SSH2Channel::setenv(const char *name, const char *value, int timeout_ms, ExceptionSink *xsink) {
     AutoLocker al(parent->m);
     if (check_open(xsink))

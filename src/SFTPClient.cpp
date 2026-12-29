@@ -23,6 +23,7 @@
 */
 
 #include "SFTPClient.h"
+#include "SftpPollOperation.h"
 
 #include <memory>
 #include <string>
@@ -147,7 +148,7 @@ SFTPClient::~SFTPClient() {
    QORE_TRACE("SFTPClient::~SFTPClient()");
    printd(5, "SFTPClient::~SFTPClient() this: %p\n", this);
 
-   doShutdown();
+    doShutdown(DEFAULT_TIMEOUT_MS);
 }
 
 void SFTPClient::doShutdown(int timeout_ms, ExceptionSink* xsink) {
@@ -155,11 +156,10 @@ void SFTPClient::doShutdown(int timeout_ms, ExceptionSink* xsink) {
         BlockingHelper bh(this);
 
         while (libssh2_sftp_shutdown(sftp_session) == LIBSSH2_ERROR_EAGAIN) {
-            if (waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, "SFTPCLIENT-DISCONNECT", "SFTPClient::disconnect",
-                    timeout_ms, true)) {
-                // EAGAIN retains the SFTP channel. Make the next shutdown observe EOF and release it.
-                socket.shutdown();
-            }
+            // EAGAIN retains the SFTP channel: if the server does not answer, the wait shuts the connection down, and
+            // the next call observes EOF and releases it
+            waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, "SFTPCLIENT-DISCONNECT", "SFTPClient::disconnect",
+                timeout_ms, true);
         }
         sftp_session = nullptr;
     }
@@ -176,13 +176,23 @@ void SFTPClient::deref(ExceptionSink* xsink) {
     }
 }
 
-bool SFTPClient::sftpConnectedUnlocked(ExceptionSink* xsink) {
-    return (sftp_session ? sftpIsAliveUnlocked(100, xsink) : false);
-}
-
-bool SFTPClient::sftpConnected(ExceptionSink* xsink) {
-    AutoLocker al(m);
-    return sftpConnectedUnlocked();
+int SFTPClient::sftpEnsureConnectedUnlocked(int timeout_ms, ExceptionSink* xsink) {
+    if (sftp_session) {
+        ExceptionSink probe;
+        if (sftpIsAliveUnlocked(timeout_ms, &probe)) {
+            return 0;
+        }
+        // only an error of the connection leads to a new one.  A timeout does not: the server had the time of the call for
+        // its answer, and a new connection would start it again; a cancellation of the call is for the caller
+        QoreStringNode* err = probe.getExceptionErr().get<QoreStringNode>();
+        if (err && *err != SSH2_ERROR && *err != "SFTPCLIENT-ERROR") {
+            xsink->assimilate(probe);
+            return -1;
+        }
+        // the server closed the connection
+        probe.clear();
+    }
+    return sftpConnectUnlocked(timeout_ms, xsink);
 }
 
 int SFTPClient::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnectionHelper* adh, ExceptionSink* xsink) {
@@ -201,6 +211,11 @@ int SFTPClient::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
         for (QSftpHelper* h : stream_callbacks) {
             h->closeForDisconnect(timeout_ms);
         }
+    }
+
+    // the same for a poll operation, if another call on the client loses the connection
+    if (poll_op) {
+        poll_op->releaseSessionUnlocked(timeout_ms);
     }
 
     // close sftp session if not null
@@ -226,8 +241,9 @@ QoreHashNode* SFTPClient::sftpList(const char* path, int timeout_ms, int64 max_e
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
+    }
 
     std::string pstr;
     if (!path) // there is no path given so we use the sftpPath
@@ -312,8 +328,9 @@ QoreListNode* SFTPClient::sftpListFull(const char* path, int timeout_ms, int64 m
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
+    }
 
     return sftpListFullUnlocked(path, timeout_ms, max_entries, xsink);
 }
@@ -419,8 +436,9 @@ int SFTPClient::sftpChmod(const char* file, const int mode, int timeout_ms, Exce
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
+    }
 
     std::string pstr;
     if (file[0] == '/')
@@ -504,8 +522,9 @@ int SFTPClient::sftpMkdir(const char* dir, const int mode, int timeout_ms, Excep
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
+    }
 
     std::string pstr;
     if (dir[0] == '/')
@@ -545,8 +564,9 @@ int SFTPClient::sftpRmdir(const char* dir, int timeout_ms, ExceptionSink* xsink)
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
+    }
 
     std::string pstr;
     if (dir[0] == '/')
@@ -580,8 +600,9 @@ int SFTPClient::sftpRename(const char* from, const char* to, int timeout_ms, Exc
     QSftpHelper qh(this, "SFTPCLIENT-RENAME-ERROR", "SFTPClient::rename", timeout_ms, xsink);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
+    }
 
     std::string fstr, tstr;
     fstr = absolute_filename(this, from);
@@ -613,8 +634,9 @@ int SFTPClient::sftpUnlink(const char* file, int timeout_ms, ExceptionSink* xsin
     QSftpHelper qh(this, "SFTPCLIENT-REMOVEFILE-ERROR", "SFTPClient::removeFile", timeout_ms, xsink);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
+    }
 
     std::string fstr;
     if (file[0] == '/')
@@ -648,8 +670,9 @@ QoreStringNode* SFTPClient::sftpChdir(const char* nwd, int timeout_ms, Exception
     QSftpHelper qh(this, "SFTPCLIENT-CHDIR-ERROR", "SFTPClient::chdir", timeout_ms, xsink);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
+    }
 
     // calc the path. if it starts with '/', replace with nwd
     std::string npath;
@@ -714,31 +737,37 @@ QoreStringNode* SFTPClient::sftpPath() {
  * SFTPClient::sftpIsAliveUnlocked returns true if connection is alive, false otherwise
  */
 bool SFTPClient::sftpIsAliveUnlocked(int timeout_ms, ExceptionSink* xsink) {
+    if (!sftp_session) {
+        return false;
+    }
+
     std::string path = sftppath.empty() ? std::string("/") : sftppath;
 
-    QSftpHelper qh(this, "SFTPCLIENT-ERROR", xsink ? "SFTPClient::isAliveEx" : "SFTPClient::isAlive", timeout_ms, xsink);
-    do {
-        qh.assign(libssh2_sftp_opendir(sftp_session, path.c_str()));
-        if (!qh) {
-            if (!ssh_session) {
-                return false;
-            }
-            if (libssh2_session_last_errno(ssh_session) == LIBSSH2_ERROR_EAGAIN) {
-                if (qh.waitSocket())
-                    return false;
-            } else {
-                // We consider error 43 as disconnected
-                if (libssh2_session_last_errno(ssh_session) == -43) {
-                    return false;
-                }
-                qh.err("SFTP connection test ended with error: %i", libssh2_session_last_errno(ssh_session));
-                return false;
-            }
-        }
-        return true;
-    } while (!qh);
+    // in blocking mode, libssh2 waits for the server without regard to the timeout
+    BlockingHelper bh(this);
 
-    return false;
+    QSftpHelper qh(this, "SFTPCLIENT-ERROR", "SFTPClient::isAliveEx", timeout_ms, xsink);
+    while (true) {
+        qh.assign(libssh2_sftp_opendir(sftp_session, path.c_str()));
+        if (qh) {
+            break;
+        }
+        int err = libssh2_session_last_errno(ssh_session);
+        if (err == LIBSSH2_ERROR_EAGAIN) {
+            if (qh.waitSocket()) {
+                return false;
+            }
+            continue;
+        }
+        // We consider error 43 as disconnected
+        if (err != LIBSSH2_ERROR_SOCKET_RECV) {
+            qh.err("SFTP connection test ended with error: %i", err);
+        }
+        return false;
+    }
+    // the connection is closed if the server does not answer the close of the directory
+    qh.close();
+    return sftp_session != nullptr;
 }
 
 /**
@@ -769,7 +798,7 @@ int SFTPClient::sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const 
     }
     ConnectInProgressHelper connecting(*this);
     if (sftp_session) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
     }
 
     int rc;
@@ -798,7 +827,7 @@ int SFTPClient::sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const 
                 } else {
                     if (xsink)
                         qh.err("Unable to initialize SFTP session");
-                    disconnectUnlocked(true); // force shutdown
+                    disconnectUnlocked(true, timeout_ms); // force shutdown
                     return -1;
                 }
             }
@@ -820,7 +849,7 @@ int SFTPClient::sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const 
         if (rc <= 0) {
             if (xsink)
                 qh.err("libssh2_sftp_realpath() returned an error");
-            disconnectUnlocked(true); // force shutdown
+            disconnectUnlocked(true, timeout_ms); // force shutdown
             return -1;
         }
         // for safety: do end string
@@ -841,8 +870,9 @@ BinaryNode* SFTPClient::sftpGetFile(const char* file, int timeout_ms, ExceptionS
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
+    }
 
     std::string fname = absolute_filename(this, file);
 
@@ -933,8 +963,9 @@ QoreStringNode* SFTPClient::sftpGetTextFile(const char* file, int timeout_ms, co
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
+    }
 
     std::string fname = absolute_filename(this, file);
 
@@ -1041,8 +1072,9 @@ int64 SFTPClient::sftpRetrieveFile(const char* remote_file, const char* local_fi
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -1;
+    }
 
     std::string fname = absolute_filename(this, remote_file);
 
@@ -1133,8 +1165,9 @@ int64 SFTPClient::sftpGet(const char* remote_file, OutputStream *os, int timeout
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -1;
+    }
 
     std::string fname = absolute_filename(this, remote_file);
 
@@ -1233,8 +1266,9 @@ size_t SFTPClient::sftpPutFile(const char* outb, size_t towrite, const char* fna
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -1;
+    }
 
     std::string file = absolute_filename(this, fname);
 
@@ -1320,8 +1354,9 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -1;
+    }
 
     std::string file = absolute_filename(this, remote_path);
 
@@ -1404,8 +1439,9 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -1;
+    }
 
     std::string file = absolute_filename(this, remote_path);
 
@@ -1512,8 +1548,9 @@ int SFTPClient::sftpGetAttributes(const char* fname, LIBSSH2_SFTP_ATTRIBUTES *at
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink))
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -3;
+    }
 
     QSftpHelper qh(this, "SFTPCLIENT-STAT-ERROR", "SFTPClient::stat", timeout_ms, xsink);
 
@@ -1556,7 +1593,7 @@ int SFTPClient::sftpLGetAttributes(const char* fname, LIBSSH2_SFTP_ATTRIBUTES* a
     AutoLocker al(m);
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -3;
     }
 
@@ -1614,7 +1651,7 @@ int SFTPClient::sftpSymlink(const char* target, const char* link_path, int timeo
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
     }
 
@@ -1705,7 +1742,7 @@ QoreStringNode* SFTPClient::sftpReadlink(const char* path, int timeout_ms, Excep
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -1748,7 +1785,7 @@ int SFTPClient::sftpChown(const char* file, int uid, int gid, int timeout_ms, Ex
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return -2;
     }
 
@@ -1810,7 +1847,7 @@ QoreHashNode* SFTPClient::sftpStatvfs(const char* path, int timeout_ms, Exceptio
     }
 
     // try to make an implicit connection
-    if (!sftpConnectedUnlocked() && sftpConnectUnlocked(timeout_ms, xsink)) {
+    if (sftpEnsureConnectedUnlocked(timeout_ms, xsink)) {
         return nullptr;
     }
 
@@ -1944,9 +1981,10 @@ int QSftpHelper::closeIntern() {
     // close the handle
     int rc;
     while ((rc = libssh2_sftp_close_handle(sftp_handle)) == LIBSSH2_ERROR_EAGAIN) {
-        if (client->waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, errstr, meth, timeout_ms, true)) {
-            // libssh2 retains the handle on EAGAIN. Shut down the transport before
-            // retrying close so libssh2 observes EOF and releases its handle state.
+        if (serverClosedChannel()
+            || client->waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, errstr, meth, timeout_ms, true)) {
+            // libssh2 retains the handle on EAGAIN: the transport is shut down, so that the next close observes EOF
+            // and releases its handle state
             client->socket.shutdown();
             do {
                 rc = libssh2_sftp_close_handle(sftp_handle);
@@ -1965,23 +2003,25 @@ void QSftpHelper::closeForDisconnect(int disconnect_timeout_ms) {
     if (!sftp_handle) {
         return;
     }
-    int rc;
-    while ((rc = libssh2_sftp_close_handle(sftp_handle)) == LIBSSH2_ERROR_EAGAIN) {
-        // a wait without an exception sink: a timeout or an error of the wait is no error of the transfer
-        if (client->waitSocketUnlocked(disconnect_timeout_ms) <= 0) {
-            // libssh2 retains the handle on EAGAIN: the transport is shut down, so that the next close observes EOF
-            // and releases the handle's state; the disconnect then goes on with the transport shut down
-            client->socket.shutdown();
-            do {
-                rc = libssh2_sftp_close_handle(sftp_handle);
-            } while (rc == LIBSSH2_ERROR_EAGAIN);
-            break;
-        }
-    }
+    // without an exception sink: a timeout or an error of the wait is no error of the transfer; the disconnect then
+    // goes on with the transport shut down
+    client->releaseUnlocked([this] () { return libssh2_sftp_close_handle(sftp_handle); }, disconnect_timeout_ms);
     sftp_handle = nullptr;
 }
 
+bool QSftpHelper::serverClosedChannel() {
+    if (!client->serverClosedSftpUnlocked()) {
+        return false;
+    }
+    xsink->raiseException(errstr, "the server closed the SFTP channel in %s(); closing connection", meth);
+    return true;
+}
+
 int QSftpHelper::waitSocket() {
+    if (serverClosedChannel()) {
+        client->closeLostConnectionUnlocked(timeout_ms, this, xsink);
+        return -1;
+    }
     if (client->waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, errstr, meth, timeout_ms, false, this))
         return -1;
     return 0;

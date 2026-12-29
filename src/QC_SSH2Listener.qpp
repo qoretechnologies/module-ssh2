@@ -66,7 +66,8 @@ SSH2Listener::destructor() {
 
     Blocks until a forwarded connection arrives or the timeout expires.
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return an SSH2Channel object for the accepted forwarded connection
 

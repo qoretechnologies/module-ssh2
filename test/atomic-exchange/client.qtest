@@ -53,6 +53,7 @@ class ExchangeTest inherits QUnit::Test {
         addTestCase("no-replace with OpenSSH: two publishers", \noReplaceRace());
         addTestCase("no-replace with OpenSSH: failed and lost requests", \noReplaceFailures());
         addTestCase("no-replace with OpenSSH: no answer to the end of a channel", \noReplaceClose());
+        addTestCase("a server that does not answer any more", \silentServer());
         addTestCase("a limit of directory entries", \listLimit());
         set_return_value(main());
     }
@@ -536,6 +537,51 @@ class ExchangeTest inherits QUnit::Test {
             # the same client can connect again
             fault("");
             assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), s).outcome, i[0]);
+        }
+    }
+
+    # A publication ends within one timeout after the server's last answer, and says only what is known
+    private silentServer() {
+        const date Timeout = 3s;
+        # a second wait for the server would take at least 6 seconds
+        const date Limit = 5500ms;
+        # {step, policy, outcome, the file is published}
+        foreach list<auto> i in (("write-before", "no-replace", "failed", False),
+                ("write-before", "replace", "failed", False),
+                ("link-before", "no-replace", "indeterminate", False),
+                ("link-after", "no-replace", "indeterminate", True),
+                ("remove-before", "no-replace", "confirmed", True),
+                ("rename-before", "replace", "indeterminate", False),
+                ("rename-after", "replace", "indeterminate", True)) {
+            foreach string how in ("silent", "cut") {
+                string label = sprintf("%s-%s", how, i[0]);
+                fault("");
+                SFTPClient c = client(ENV.EXCHANGE_RELAY_URI);
+                c.connect();
+                hash<SftpExchangeSpec> s = newSpec(label + "-" + i[1], 1);
+                s.collision_policy = i[1];
+                if (i[1] == "replace") {
+                    write(s.remote_path, "prior");
+                }
+                fault(label);
+                date start = now_us();
+                hash<SftpExchangeReceipt> r = c.publishVerified(new BinaryInputStream(<01>), s, Timeout);
+                date elapsed = now_us() - start;
+                fault("");
+                assertEq(i[2], r.outcome, sprintf("%s: %y", label, r));
+                assertEq(i[2] == "confirmed" ? NOTHING : "SFTPCLIENT-TIMEOUT", r.error, label);
+                assertTrue(elapsed < Limit, sprintf("%s took %y", label, elapsed));
+                if (i[3]) {
+                    assertEq(<01>, ReadOnlyFile::readBinaryFile(s.remote_path), label);
+                } else if (i[1] == "replace") {
+                    assertEq("prior", ReadOnlyFile::readTextFile(s.remote_path), label);
+                } else {
+                    assertNothing(hlstat(s.remote_path), label);
+                }
+                # the same client can connect again
+                assertEq("confirmed", c.publishVerified(new BinaryInputStream(<01>), newSpec(label + "-again-" + i[1],
+                    1)).outcome, label);
+            }
         }
     }
 

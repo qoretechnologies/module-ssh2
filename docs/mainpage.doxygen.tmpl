@@ -40,6 +40,33 @@
 
     See some examples here: @ref ssh2examplesguide
 
+    @section ssh2timeouts Timeouts
+
+    The \a timeout argument of a method is the time that the server has for its next answer, and not a limit for the
+    whole call:
+    - If the server does not answer in time, the call raises an exception such as \c SFTPCLIENT-TIMEOUT at the latest one
+      timeout after the last answer.  This includes the time to close the connection, which is given up without waiting
+      for the server again.  The next call of an @ref Qore::SSH2::SFTPClient "SFTPClient" object makes a new connection.
+    - As long as the server answers in time, the call goes on: a large file or a directory with many entries can take
+      longer than the timeout.  The number of entries of a listing can be limited with \a max_entries.
+    - If the server closes the connection or ends the SFTP service, the call fails at once.
+
+    An @ref Qore::SSH2::SFTPClient "SFTPClient" method checks an existing connection before it uses it.  If the server
+    has closed it in the meantime, the method makes a new one; if the server does not answer the check in time, the
+    method fails with the timeout.
+
+    @ref Qore::SSH2::SSH2Channel::readBlock() "SSH2Channel::readBlock()",
+    @ref Qore::SSH2::SSH2Channel::readBinaryBlock() "SSH2Channel::readBinaryBlock()" and
+    @ref Qore::SSH2::SSH2Channel::write() "SSH2Channel::write()" also raise an exception when their timeout is over, but
+    leave the connection open.  A channel or a listener that is closed with its object waits up to 10 seconds for the
+    server, and then closes the connection.
+
+    @code{.py}
+SFTPClient sftp("sftp://user@host/data");
+# a lost connection is an error after 20 seconds; a listing that goes on is not
+list<hash<SftpFileInfo>> files = sftp.listFull("in", 20s, 5000);
+    @endcode
+
     @section ssh2qlibmodules Qore User Modules
 
     - @ref sftpclientdataproviderintro "SftpClientDataProvider" — a data provider API for SFTP servers

@@ -45,6 +45,13 @@ def hardlink(request):
     return request[0] == 200 and string(request[5:])[0] == b"hardlink@openssh.com"
 
 
+def step_of(request):
+    """The step of a publication that a request belongs to."""
+    if hardlink(request):
+        return "link"
+    return {6: "write", 13: "remove", 200: "rename"}.get(request[0])
+
+
 def forward(server, req):
     send(server.stdin, req)
     return packet(server.stdout)
@@ -66,6 +73,18 @@ def serve(server):
         operation = request[0]
         fault_file = root / "fault"
         fault = fault_file.read_text() if fault_file.exists() else ""
+        # "silent-<step>-before" or "-after": from this step on nothing is answered, before or after the server has done
+        # it; with "cut-", sshd does not answer either, as nothing arrives there any more
+        how, _, when = fault.partition("-")
+        if how in ("silent", "cut") and when.rpartition("-")[0] == step_of(request):
+            if when.endswith("-after"):
+                forward(server, request)
+            if how == "cut":
+                (root / "relay-hold").write_bytes(b"hold")
+                (root / "relay-held").read_bytes()
+            # until the client has given up the connection
+            sys.stdin.buffer.read()
+            return
         if fault == "no-replace" and operation in (3, 13, 18):
             def mapped(path):
                 parent, name = os.fsdecode(path).rsplit("/", 1)

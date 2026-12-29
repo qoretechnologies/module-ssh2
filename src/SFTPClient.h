@@ -64,6 +64,9 @@ private:
 
     DLLLOCAL int closeIntern();
 
+    //! returns true and raises an exception if the server ended the SFTP service, so that no answer can come
+    DLLLOCAL bool serverClosedChannel();
+
 public:
     DLLLOCAL QSftpHelper(SFTPClient* c, const char* e, const char* m, int to, ExceptionSink* xs) :
         client(c), errstr(e), meth(m), timeout_ms(to), xsink(xs) {
@@ -140,6 +143,9 @@ class SFTPClient : public SSH2Client {
     // returns.  An exchange and a poll operation are refused while one runs.
     std::vector<QSftpHelper*> stream_callbacks;
 
+    //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed
+    SftpPollOperationPriv* poll_op = nullptr;
+
     //! Registers the handle of an operation for the time its stream callback runs with m released
     /** m is held when it is created and when it is destroyed: declare it before the AutoUnlocker.
     */
@@ -165,13 +171,16 @@ protected:
     DLLLOCAL virtual ~SFTPClient();
     DLLLOCAL virtual void deref(ExceptionSink*) override;
 
-    DLLLOCAL bool sftpConnectedUnlocked(ExceptionSink* xsink);
+    //! makes a connection if there is none or if the server has closed it
+    /** @return 0 for a connection that answers, -1 if an exception was raised; a connection on which the server does not
+        answer in time is closed and raises \c SFTPCLIENT-TIMEOUT: the next call makes a new one
+    */
+    DLLLOCAL int sftpEnsureConnectedUnlocked(int timeout_ms, ExceptionSink* xsink);
 
-    DLLLOCAL bool sftpConnectedUnlocked() {
-        ExceptionSink xsink;
-        bool rv = sftpConnectedUnlocked(&xsink);
-        xsink.clear();
-        return rv;
+    //! returns true if the server ended the SFTP service while the connection can still be there
+    /** libssh2 asks to wait for an answer in this case, although none can come */
+    DLLLOCAL bool serverClosedSftpUnlocked() const {
+        return sftp_session && libssh2_channel_eof(libssh2_sftp_get_channel(sftp_session));
     }
 
     enum class ExchangePeerStatus { Ready, Unsupported, Failed };
@@ -186,7 +195,7 @@ protected:
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc);
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc, int err,
             unsigned long serr);
-    DLLLOCAL void doShutdown(int timeout_ms = DEFAULT_TIMEOUT_MS, ExceptionSink* xsink = nullptr);
+    DLLLOCAL void doShutdown(int timeout_ms, ExceptionSink* xsink = nullptr);
 
     //! returns true if \a link_path is a symbolic link on the server resolving to \a target
     /** used to establish out of band whether an \c SSH_FXP_SYMLINK request succeeded; see
@@ -199,7 +208,7 @@ protected:
     DLLLOCAL bool sftpSymlinkResolvesUnlocked(const std::string& link_path, const std::string& target,
             QSftpHelper& qh);
 
-    DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms = DEFAULT_TIMEOUT_MS,
+    DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms,
         AbstractDisconnectionHelper* adh = nullptr, ExceptionSink* xsink = nullptr) override;
     DLLLOCAL bool sftpIsAliveUnlocked(int timeout_ms, ExceptionSink* xsink);
 
@@ -217,8 +226,6 @@ public:
     }
 
     DLLLOCAL int sftpConnect(int timeout_ms, ExceptionSink* xsink);
-
-    DLLLOCAL bool sftpConnected(ExceptionSink* xsink);
 
     DLLLOCAL bool sftpIsAliveEx(int timeout_ms, ExceptionSink* xsink);
 
