@@ -478,8 +478,10 @@ qore_size_t SSH2Channel::write(ExceptionSink *xsink, const void *buf, qore_size_
             }
         }
 
-        if (rc < 0)
-        parent->doSessionErrUnlocked(xsink);
+        if (rc < 0) {
+            parent->doSessionErrUnlocked(xsink);
+            return -1;
+        }
 
         b_sent += rc;
         if (b_sent >= buflen)
@@ -737,6 +739,11 @@ int SSH2Channel::sendSignal(const char* signal_name, ExceptionSink* xsink, int t
 int SSH2Channel::requestAuthAgent(ExceptionSink* xsink, int timeout_ms) {
     AutoLocker al(parent->m);
     if (check_open(xsink)) {
+        return -1;
+    }
+    if (!parent->process_login) {
+        xsink->raiseException("PERMISSION-DENIED", "SSH agent forwarding is not allowed when process login is "
+            "disabled");
         return -1;
     }
 

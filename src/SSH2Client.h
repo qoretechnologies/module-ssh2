@@ -257,9 +257,12 @@ private:
     bool explicit_key_files;
     bool explicit_key_data;
     bool auto_key_files;
+    // true if the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code
+    bool auto_known_hosts_omitted = false;
     // whether the client can log in with the name, key files and SSH agent of the user running the process; the
-    // process-wide default when the client was created, or the value given to setProcessLogin()
-    bool process_login = ssh2_get_default_process_login();
+    // process-wide default when the client was created (never enabled by default for sandboxed callers), or the value
+    // given to setProcessLogin()
+    bool process_login = ssh2_get_default_process_login() && ssh2_caller_may_use_process_login();
     //! if process_login applies only to the current user name: trusted code allowed it for a client of sandboxed code
     bool process_login_fixed_user = false;
     //! if process_login was allowed with setProcessLogin(), and is not only the default of the process

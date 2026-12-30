@@ -4,6 +4,31 @@
 
     @tableofcontents
 
+    @section ssh2v240 ssh2 Module Version 2.4.0
+    - Security: @ref Qore::SSH2::SSH2Client "SSH2Client" and @ref Qore::SSH2::SFTPClient "SFTPClient" objects created
+      by sandboxed code (when a @ref Qore::SandboxManager "SandboxManager" is active) no longer inherit the process
+      user's login (OS username, <tt>~/.ssh/id_rsa</tt> default keys, <tt>SSH_AUTH_SOCK</tt> agent, or auto-resolved
+      <tt>~/.ssh/known_hosts</tt>) regardless of the sandbox's filesystem or network policy, even when
+      @ref Qore::SSH2::SSH2Base::getDefaultProcessLogin() "SSH2Base::getDefaultProcessLogin()" is @ref Qore::True "True".
+      When the automatic <tt>~/.ssh/known_hosts</tt> file is omitted for a sandboxed client, host key verification
+      refuses both \c SSH2_HOSTKEY_TOFU and \c SSH2_HOSTKEY_TOFU_SESSION with \c SSH2-HOSTKEY-ERROR until the caller
+      configures a file with @ref Qore::SSH2::SSH2Base::setKnownHostsFile() "setKnownHostsFile()" (or explicitly passes
+      \c "" to opt into session-only trust without a file), a host key store, or an expected host key; trusted host
+      code that allows the login with @ref Qore::SSH2::SSH2Base::allowProcessLogin() "SSH2Base::allowProcessLogin()"
+      for the client (or with \c setProcessLogin(True) on its own connection object) restores the automatic
+      <tt>~/.ssh/known_hosts</tt> file as well.
+      A client that sandboxed code creates from a connection object lent to it has neither the process login nor that
+      file until the host calls \c setProcessLogin(True) on the connection.
+      Clients created by unsandboxed host code and lent to sandboxed code keep their process login, and explicit
+      credentials (password, in-memory key data, explicitly named key files allowed by policy, or client identity
+      providers) continue to work.
+    - Security: @ref Qore::SSH2::SSH2Channel::requestAuthAgent() "SSH2Channel::requestAuthAgent()" raises
+      \c PERMISSION-DENIED when process login is disabled on the client.
+
+    @section ssh2v231 ssh2 Module Version 2.3.1
+    - Fixed: @ref Qore::SSH2::SSH2Channel::write() "SSH2Channel::write()" raises one exception if the connection fails
+      after a part of the data has been written; it tried again before and added an exception for each attempt.
+
     @section ssh2v230 ssh2 Module Version 2.3.0
     - @ref Qore::SSH2::SFTPClient::publishVerified() "SFTPClient::publishVerified()" accepts the \c no-replace collision
       policy with the \c openssh-posix profile.  It publishes with the \c hardlink\@openssh.com extension of OpenSSH: if

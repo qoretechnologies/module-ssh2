@@ -392,13 +392,13 @@ QoreHashNode* SftpPollOperationPriv::continuePollIntern(ExceptionSink* xsink) {
     // each handler either returns a poll info hash (the operation must wait), advances the state
     // (the loop continues immediately), or terminates the operation
     while (state != SftpPollState::DONE && state != SftpPollState::CLOSED) {
-        // another call on the client can close the connection between two steps, ex: if the server does not answer it
+        // other calls on the client are refused between two steps: a safeguard, as the session must not be used then
         if (!client->ssh_session && state != SftpPollState::START && state != SftpPollState::CONNECTING) {
             if (state == SftpPollState::STAT && retryAfterConnectionLoss()) {
                 continue;
             }
-            xsink->raiseException(SSH2_ERROR, "the connection was closed by another call on the client in state %s in "
-                "%s()", getStateImpl(), SFTP_POLL_METHOD);
+            xsink->raiseException(SSH2_ERROR, "the connection was closed between two steps of the operation in state %s "
+                "in %s()", getStateImpl(), SFTP_POLL_METHOD);
             closeIntern(xsink, true);
             return nullptr;
         }

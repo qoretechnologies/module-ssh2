@@ -48,8 +48,8 @@
           "message": "伺服器主機金鑰的 SHA256 指紋"
         },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
-          "message": "用於主機金鑰驗證的 OpenSSH known_hosts 檔案路徑；路徑中可使用 '$' 前綴環境變數；若設定為空字串，則不配置 known_hosts 檔案；若未設定，則使用 ssh2 模組的預設值（通常為本機使用者的 ~/.ssh/known_hosts 檔案，除非嵌入式應用程式已變更或停用模組預設值）"
+          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default; code in a sandbox gets no file by default)",
+          "message": "用於主機金鑰驗證的 OpenSSH known_hosts 檔案路徑；路徑中可使用 '$' 前綴環境變數；若設定為空字串，則不配置 known_hosts 檔案；若未設定，則使用 ssh2 模組的預設值（通常為本機使用者的 ~/.ssh/known_hosts 檔案，除非嵌入式應用程式已變更或停用模組預設值；沙箱中的程式碼預設不會取得任何檔案）"
         },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.display_name": {
           "source": "Known hosts file",

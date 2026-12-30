@@ -24,6 +24,9 @@
     - Host key verification is <b>enabled by default</b> with the @ref Qore::SSH2::Ssh2HostKeyPolicy::TrustOnFirstUse
       (Trust On First Use) policy and the local user's <tt>~/.ssh/known_hosts</tt> file; this
       protects against man-in-the-middle attacks on all but the first connection to a given host
+    - Sandboxed code gets no known_hosts file by default, and its connections are refused until it sets one with
+      @ref Qore::SSH2::SSH2Base::setKnownHostsFile() "setKnownHostsFile()" or is given an expected host key or a host
+      key store
     - For strict checking, pre-populate the known_hosts file and set
       @ref Qore::SSH2::SSH2Base::setHostKeyPolicy() "setHostKeyPolicy(Ssh2HostKeyPolicy::Reject)"
       so that any unknown host key is rejected

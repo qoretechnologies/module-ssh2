@@ -189,8 +189,8 @@ int SFTPClient::sftpEnsureConnectedUnlocked(const char* meth, int timeout_ms, Ex
         }
         // only an error of the connection leads to a new one.  A timeout does not: the server had the time of the call for
         // its answer, and a new connection would start it again; a cancellation of the call is for the caller
-        QoreStringNode* err = probe.getExceptionErr().get<QoreStringNode>();
-        if (err && *err != SSH2_ERROR && *err != "SFTPCLIENT-ERROR") {
+        QoreStringDataHelper err(probe.getExceptionErr());
+        if (err && strcmp(err.c_str(), SSH2_ERROR) && strcmp(err.c_str(), "SFTPCLIENT-ERROR")) {
             xsink->assimilate(probe);
             return -1;
         }
@@ -218,7 +218,7 @@ int SFTPClient::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
         }
     }
 
-    // the same for a poll operation, if another call on the client loses the connection
+    // the same for a poll operation; other calls on the client are refused meanwhile, so this is a safeguard
     if (poll_op) {
         poll_op->releaseSessionUnlocked(timeout_ms);
     }

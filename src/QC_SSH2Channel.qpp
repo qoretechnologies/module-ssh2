@@ -26,6 +26,8 @@
 #include "SSH2Channel.h"
 #include "ssh2-module.h"
 
+#include <optional>
+
 //! SSH2 exit signal info hash
 /** @since ssh2 2.0
 */
@@ -347,12 +349,15 @@ nothing SSH2Channel::write(data data, softint stream_id = 0, timeout timeout_ms 
    const void *buf = 0;
    qore_size_t buflen;
 
-   qore_type_t t = data.getType();
+   // a member of an enumeration is written as its value
+   const QoreValue value = data.isEnum() ? data.getEnumBaseValue() : data;
 
+   // holds the string until it has been written: tmp can refer to it
+   std::optional<QoreStringNodeValueHelper> str;
    TempEncodingHelper tmp;
-   if (t == NT_STRING) {
-      QoreStringNodeValueHelper str(data);
-      tmp.set(*str, c->getEncoding(), xsink);
+   if (value.getType() == NT_STRING) {
+      str.emplace(value);
+      tmp.set(**str, c->getEncoding(), xsink);
       if (*xsink)
 	 return 0;
 
@@ -360,7 +365,7 @@ nothing SSH2Channel::write(data data, softint stream_id = 0, timeout timeout_ms 
       buflen = tmp->strlen();
    }
    else {
-      const BinaryNode *b = data.get<const BinaryNode>();
+      const BinaryNode *b = value.get<const BinaryNode>();
       buf = b->getPtr();
       buflen = b->size();
    }
@@ -597,11 +602,14 @@ nothing SSH2Channel::sendSignal(string signal_name, timeout timeout = -1) [flags
 
     Requests that the remote server forward SSH agent requests back to the client.
     This must be called after the channel is opened but before requesting a shell or executing a command.
+    The agent is that of the user running the process, so the client must be allowed to log in as this user; see
+    @ref SSH2Base::setProcessLogin().
 
     @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out;
         the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-REQUESTAUTHAGENT-ERROR server returned an error
+    @throw PERMISSION-DENIED the client may not log in as the user running the process
     @throw SSH2CHANNEL-ERROR the channel has been closed
     @throw SSH2CHANNEL-TIMEOUT timeout communicating on channel
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SSH2 protocol response

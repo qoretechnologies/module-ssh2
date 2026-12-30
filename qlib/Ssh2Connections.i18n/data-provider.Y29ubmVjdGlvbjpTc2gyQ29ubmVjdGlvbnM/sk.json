@@ -48,8 +48,8 @@
           "message": "Odtlačok SHA256 kľúča hostiteľa servera"
         },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
-          "message": "Cesta k súboru known_hosts OpenSSH pre overenie hostiteľského kľúča; premenné prostredia môžu mať v ceste predponu '$'; ak je nastavené na prázdny reťazec, žiadny súbor known_hosts nie je nakonfigurovaný; ak nie je nastavené, použije sa predvolená hodnota modulu ssh2 (obvykle súbor ~/.ssh/known_hosts lokálneho užívateľa, pokiaľ aplikácia, ktorá modul vložila, nezmenila alebo vypnula predvolenú hodnotu)"
+          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default; code in a sandbox gets no file by default)",
+          "message": "Cesta k súboru known_hosts OpenSSH pre overenie hostiteľského kľúča; premenné prostredia môžu mať v ceste predponu '$'; ak je nastavené na prázdny reťazec, žiadny súbor known_hosts nie je nakonfigurovaný; ak nie je nastavené, použije sa predvolená hodnota modulu ssh2 (obvykle súbor ~/.ssh/known_hosts lokálneho užívateľa, pokiaľ aplikácia, ktorá modul vložila, nezmenila alebo vypnula predvolenú hodnotu; kód v sandboxe predvolene nedostane žiadny súbor)"
         },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.display_name": {
           "source": "Known hosts file",

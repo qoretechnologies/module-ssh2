@@ -776,6 +776,13 @@ int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
     if (sshkeys_priv.empty() && !explicit_key_data) {
         setKeysIntern();
     }
+    // if the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code,
+    // restore it now that trusted code explicitly enabled process login on this client; if there is no such file (the
+    // user has no home directory, for example), the client still counts as one without the file
+    if (auto_known_hosts_omitted && known_hosts_file.empty()) {
+        setKnownHostsIntern();
+        auto_known_hosts_omitted = known_hosts_file.empty();
+    }
 #ifdef HAVE_PWD_H
     // the SSH agent needs the user name also if there are no key files
     if (sshuser.empty()) {
@@ -834,6 +841,12 @@ void SSH2Client::setKnownHostsIntern() {
 #ifdef HAVE_PWD_H
     // do not access the filesystem to find the known_hosts file if filesystem access is not allowed
     if (getProgram()->getParseOptions() & PO_NO_FILESYSTEM) {
+        return;
+    }
+    // the process user's ~/.ssh/known_hosts belongs to the host user; omit it for sandboxed callers and remember
+    // that it was omitted so SSH2_HOSTKEY_TOFU_SESSION does not silently weaken verification
+    if (!ssh2_caller_may_use_process_login()) {
+        auto_known_hosts_omitted = true;
         return;
     }
 
@@ -1121,6 +1134,7 @@ int SSH2Client::setKnownHostsFile(const char* path, ExceptionSink* xsink) {
         return -1;
     }
     known_hosts_file = path ? path : "";
+    auto_known_hosts_omitted = false;
     return 0;
 }
 
@@ -1922,15 +1936,29 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
             return -1;
         }
 
-        // with an expected host key, the policy for unknown keys does not apply, so persistent TOFU needs no file
-        if (known_hosts_file.empty() && host_key_policy == SSH2_HOSTKEY_TOFU && !pinned) {
+        // with an expected host key, the policy for unknown keys does not apply, so persistent TOFU needs no file;
+        // when the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code,
+        // SSH2_HOSTKEY_TOFU_SESSION is also refused until the caller configures a known_hosts file (or explicitly
+        // disables it with setKnownHostsFile("")), a host key store, or an expected host key
+        if (known_hosts_file.empty() && !pinned
+                && (host_key_policy == SSH2_HOSTKEY_TOFU
+                    || (host_key_policy == SSH2_HOSTKEY_TOFU_SESSION && auto_known_hosts_omitted))) {
             libssh2_knownhost_free(nh);
             disconnectUnlocked(true, timeout_ms);
-            xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
-                "host key verification is enabled with persistent TOFU, but no known_hosts file "
-                "is configured; configure a known_hosts file with setKnownHostsFile(), use "
-                "SSH2_HOSTKEY_TOFU_SESSION for explicit session-only trust, or disable "
-                "verification with setVerifyHostKey(False)");
+            if (host_key_policy == SSH2_HOSTKEY_TOFU_SESSION) {
+                xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
+                    "host key verification is enabled with SSH2_HOSTKEY_TOFU_SESSION, but the default "
+                    "~/.ssh/known_hosts file is not used for sandboxed clients; configure a known_hosts file with "
+                    "setKnownHostsFile(), pass setKnownHostsFile(\"\") to explicitly allow session-only trust without "
+                    "a file, configure a host key store or expected host key, or disable verification with "
+                    "setVerifyHostKey(False)");
+            } else {
+                xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
+                    "host key verification is enabled with persistent TOFU, but no known_hosts file "
+                    "is configured; configure a known_hosts file with setKnownHostsFile(), use "
+                    "SSH2_HOSTKEY_TOFU_SESSION with setKnownHostsFile(\"\") for explicit session-only trust, or "
+                    "disable verification with setVerifyHostKey(False)");
+            }
             return -1;
         }
 
