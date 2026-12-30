@@ -478,8 +478,10 @@ qore_size_t SSH2Channel::write(ExceptionSink *xsink, const void *buf, qore_size_
             }
         }
 
-        if (rc < 0)
-        parent->doSessionErrUnlocked(xsink);
+        if (rc < 0) {
+            parent->doSessionErrUnlocked(xsink);
+            return -1;
+        }
 
         b_sent += rc;
         if (b_sent >= buflen)

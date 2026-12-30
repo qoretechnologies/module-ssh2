@@ -37,6 +37,8 @@
       - Another call on the client during such an operation, ex: \c SFTPClient::stat(), raises \c SSH2-POLL-IN-PROGRESS, as
         documented; it sent its request before, and the next step of the operation could wait for the server.
         \c isAlive() and \c isAliveEx() send no request then: they answer from what is known about the connection.
+    - Fixed: @ref Qore::SSH2::SSH2Channel::write() "SSH2Channel::write()" raises one exception if the connection fails
+      after a part of the data has been written; it tried again before and added an exception for each attempt.
 
     @section ssh2v221 ssh2 Module Version 2.2.1
     - The @ref ssh2connectionsintro "Ssh2Connections" module no longer loads the SftpPollerUtil module, which creates

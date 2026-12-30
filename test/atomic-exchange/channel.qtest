@@ -18,6 +18,7 @@ class ChannelTest inherits QUnit::Test {
     }
     constructor() : Test("SSH channels", "1.0", \ARGV) {
         addTestCase("values written to a channel", \writeValues());
+        addTestCase("a connection that ends during a write", \writeError());
         set_return_value(main());
     }
     private SSH2Client client() {
@@ -52,5 +53,20 @@ class ChannelTest inherits QUnit::Test {
         assertThrows("SSH2CHANNEL-WRITE-ERROR", "non-negative", \chan.write(), ("ab", -1, Timeout));
         chan.sendEof(Timeout);
         chan.close(Timeout);
+    }
+    private writeError() {
+        SSH2Client c = client();
+        SSH2Channel chan = c.openSessionChannel(Timeout);
+        # the server's process for this connection ends after it has taken a part of the data
+        chan.exec("head -c 100000 > /dev/null; kill -9 $PPID", Timeout);
+        *hash<ExceptionInfo> error;
+        try {
+            chan.write(strmul("a", 16 * 1024 * 1024), 0, Timeout);
+        } catch (hash<ExceptionInfo> ex) {
+            error = ex;
+        }
+        assertEq("SSH2-ERROR", error.err, sprintf("%y", error.desc));
+        # the write ends with the first error
+        assertFalse(exists error.next);
     }
 }
