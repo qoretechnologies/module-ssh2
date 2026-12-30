@@ -3231,34 +3231,42 @@ void SSH2Client::scpPut(ExceptionSink *xsink, const char *path, InputStream *is,
         return;
     }
 
+    bool complete = true;
     char buffer[4096];
     while (size > 0) {
         int64 limit = QORE_MIN(sizeof(buffer), size);
         int64 r = is->read(buffer, limit, xsink);
         if (*xsink) {
+            complete = false;
             break;
         }
         if (r < 0 || r > limit) {
             xsink->raiseException(SSH2CLIENT_SCPPUT_ERROR, "the input stream says that it read " QLLD " bytes, with a "
                 "limit of " QLLD, r, limit);
+            complete = false;
             break;
         }
         if (r == 0) {
             xsink->raiseException(SSH2CLIENT_SCPPUT_ERROR, "Unexpected end of stream");
+            complete = false;
             break;
         }
         c->write(xsink, buffer, r, 0, timeout_ms);
         if (*xsink) {
+            complete = false;
             break;
         }
         size -= r;
     }
 
-    if (!c->sendEof(xsink, timeout_ms)) {
-        if (!c->waitEof(xsink, timeout_ms)) {
-            c->waitClosed(xsink, timeout_ms);
+    if (complete) {
+        if (!c->sendEof(xsink, timeout_ms)) {
+            if (!c->waitEof(xsink, timeout_ms)) {
+                c->waitClosed(xsink, timeout_ms);
+            }
         }
     }
+    // On failure, let c's destructor close the channel immediately without waiting for the server's end status.
 }
 
 #ifdef _QORE_HAS_SOCKET_PERF_API

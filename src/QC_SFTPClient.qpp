@@ -829,6 +829,12 @@ int SFTPClient::retrieveFile(string remote_path, string local_path, timeout time
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
 
+    @note If the transfer fails after creating a new remote file, this method attempts to remove the partial file
+    (waiting at most \a timeout, or 5 seconds when no timeout is set); after a timeout, a lost connection, or a
+    cancellation, or if removal fails, the partial file remains on the server and the original error is raised with a
+    note that a partial file may remain.  If the remote file already existed and was opened with truncation, it is not
+    removed on failure and may be left truncated or partially written.
+
     @see
     - SFTPClient::get()
     - SFTPClient::getFile()
@@ -847,6 +853,12 @@ int SFTPClient::putFile(binary data, string path, int mode = 0644, timeout timeo
     @code{.py} int size = sftpclient.putFile(str, filepath, 0600); @endcode
 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
+
+    If the transfer fails after creating a new remote file, this method attempts to remove the partial file (waiting
+    at most \a timeout, or 5 seconds when no timeout is set); after a timeout, a lost connection, or a cancellation,
+    or if removal fails, the partial file remains on the server and the original error is raised with a note that a
+    partial file may remain.  If the remote file already existed and was opened with truncation, it is not removed on
+    failure and may be left truncated or partially written.
 
     @param data the file data as a string
     @param path the remote path name on the server
@@ -879,6 +891,12 @@ int SFTPClient::putFile(string data, string path, int mode = 0644, timeout timeo
 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
+    If the transfer fails after creating a new remote file, this method attempts to remove the partial file (waiting
+    at most \a timeout, or 5 seconds when no timeout is set); after a timeout, a lost connection, or a cancellation,
+    or if removal fails, the partial file remains on the server and the original error is raised with a note that a
+    partial file may remain.  If the remote file already existed and was opened with truncation, it is not removed on
+    failure and may be left truncated or partially written.
+
     @param local_path the path to the local file on the local filesystem
     @param remote_path the remote path name on the server
     @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
@@ -910,6 +928,12 @@ int SFTPClient::transferFile(string local_path, string remote_path, timeout time
     @code{.py} int size = sftpclient.put(inputStream, "file.bin"); @endcode
 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
+
+    If reading the input stream or writing fails after creating a new remote file, this method attempts to remove the
+    partial file (waiting at most \a timeout, or 5 seconds when no timeout is set); after a timeout, a lost
+    connection, or a cancellation, or if removal fails, the partial file remains on the server and the original error
+    is raised with a note that a partial file may remain.  If the remote file already existed and was opened with
+    truncation, it is not removed on failure and may be left truncated or partially written.
 
     The stream is read without the lock of the client, so the stream's code, or another thread meanwhile, can inspect
     the client or disconnect it.  While the stream is read on this session, another SFTP operation or

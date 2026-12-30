@@ -232,7 +232,7 @@ protected:
 
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc);
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc, int err,
-            unsigned long serr);
+            unsigned long serr, const char* err_msg = nullptr);
     DLLLOCAL void doShutdown(int timeout_ms, ExceptionSink* xsink = nullptr);
 
     //! returns true if \a link_path is a symbolic link on the server resolving to \a target
@@ -245,6 +245,14 @@ protected:
     */
     DLLLOCAL bool sftpSymlinkResolvesUnlocked(const std::string& link_path, const std::string& target,
             QSftpHelper& qh);
+
+    //! Opens \a file for upload, trying exclusive create first to track whether this call created the file
+    DLLLOCAL bool sftpOpenForUploadUnlocked(QSftpHelper& qh, const std::string& file, int mode,
+            const char* op_label, bool& created_file);
+
+    //! Removes a partial remote file created by this upload call on failure, keeping the first exception in \a xsink
+    DLLLOCAL void sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::string& file, bool created_file,
+            int timeout_ms, ExceptionSink* xsink);
 
     DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms,
         AbstractDisconnectionHelper* adh = nullptr, ExceptionSink* xsink = nullptr) override;
