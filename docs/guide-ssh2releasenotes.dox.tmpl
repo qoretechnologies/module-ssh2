@@ -4,6 +4,10 @@
 
     @tableofcontents
 
+    @section ssh2v242 ssh2 Module Version 2.4.2
+    - @ref Qore::SSH2::SSH2Client::openDirectTcpipChannel() "SSH2Client::openDirectTcpipChannel()" gives the SSH server
+      the checked addresses of the destination if the calling code has a network sandbox, and not its name.
+
     @section ssh2v241 ssh2 Module Version 2.4.1
     - Fixed: another SFTP operation or @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same
       @ref Qore::SSH2::SFTPClient "SFTPClient" while a transfer stream of
