@@ -407,9 +407,12 @@ int SSH2Base::getPort() {
 
     By default (i.e. if this method is not called), the local user's <tt>~/.ssh/known_hosts</tt>
     file is used automatically when filesystem access is permitted; call this method only to
-    override that default with a different path.
+    override that default with a different path.  An object that sandboxed code creates (when a
+    @ref Qore::SandboxManager "SandboxManager" is active) gets no file by default: such code sets a
+    path that its sandbox allows, or an empty string to go without a file, unless trusted code lets
+    the object log in as the process user (see @ref setProcessLogin()).
 
-    @param path the path to the known_hosts file (OpenSSH format)
+    @param path the path to the known_hosts file (OpenSSH format), or an empty string to use no file
 
     @throw SSH2-CONNECTED this method cannot be called when a connection is established
     @throw FILESYSTEM-ACCESS-DENIED the sandbox of the calling code does not allow the file to be read; the path is
@@ -430,7 +433,7 @@ nothing SSH2Base::setKnownHostsFile(string path) [dom=FILESYSTEM;flags=NAMED_ARG
     @return the known hosts file path or \c NOTHING if not set; note that by default this is the
     local user's <tt>~/.ssh/known_hosts</tt> file (resolved at object creation when filesystem
     access is permitted), so this normally returns that path even if @ref setKnownHostsFile() was
-    never called
+    never called; an object that sandboxed code created has no file by default
 
     @since ssh2 2.0
 */
@@ -452,7 +455,8 @@ ssh2client.setVerifyHostKey(True);
     @ref Qore::SSH2::Ssh2HostKeyPolicy::TrustOnFirstUse policy and the local user's <tt>~/.ssh/known_hosts</tt> file (see
     @ref setKnownHostsFile() and @ref setHostKeyPolicy()). If verification is enabled and no
     known_hosts file is configured, the default persistent \c SSH2_HOSTKEY_TOFU policy fails
-    closed with \c SSH2-HOSTKEY-ERROR. Use
+    closed with \c SSH2-HOSTKEY-ERROR; objects that sandboxed code creates have no known_hosts file
+    by default (see @ref setKnownHostsFile()). Use
     @ref Qore::SSH2::Ssh2HostKeyPolicy::TrustOnFirstUseSession "TrustOnFirstUseSession" only when
     session-only trust is explicitly required.
 

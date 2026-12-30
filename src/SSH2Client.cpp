@@ -777,10 +777,11 @@ int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
         setKeysIntern();
     }
     // if the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code,
-    // restore it now that trusted code explicitly enabled process login on this client
+    // restore it now that trusted code explicitly enabled process login on this client; if there is no such file (the
+    // user has no home directory, for example), the client still counts as one without the file
     if (auto_known_hosts_omitted && known_hosts_file.empty()) {
-        auto_known_hosts_omitted = false;
         setKnownHostsIntern();
+        auto_known_hosts_omitted = known_hosts_file.empty();
     }
 #ifdef HAVE_PWD_H
     // the SSH agent needs the user name also if there are no key files
