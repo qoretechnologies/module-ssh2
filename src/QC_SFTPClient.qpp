@@ -573,8 +573,12 @@ nothing SFTPClient::chmod(string path, int mode, timeout timeout = 60s) [flags=N
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
     The stream is written to without the lock of the client, so the stream's code, or another thread meanwhile,
-    can use the client; if the session is disconnected meanwhile, the transfer fails when the write returns.  An
-    exchange and a poll operation of the client are refused with \c SFTP-EXCHANGE-BUSY while the stream is written to.
+    can inspect the client or disconnect it.  While the stream is written to on this session, another SFTP operation
+    or @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same client is refused at once with
+    \c SFTP-EXCHANGE-BUSY, and @ref isAlive() / @ref isAliveEx() send no request and answer from what is known about
+    the connection.  Disconnecting the session closes the transfer's handle (the transfer fails when the write
+    returns) and allows opening a new session for ordinary SFTP operations; an exchange and a poll operation of the
+    client remain refused with \c SFTP-EXCHANGE-BUSY until the write returns.
 
     @param remote_path the remote pathname of the file to retrieve
     @param output_stream the output stream to write to
@@ -586,6 +590,7 @@ nothing SFTPClient::chmod(string path, int mode, timeout timeout = 60s) [flags=N
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
     @throw SFTPCLIENT-GET-ERROR error retrieving SFTP data; the session was disconnected while the stream was written
     to
+    @throw SFTP-EXCHANGE-BUSY another transfer stream callback owns the client's session
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
 
     @see
@@ -906,9 +911,13 @@ int SFTPClient::transferFile(string local_path, string remote_path, timeout time
 
     If a connection has not yet been established, it is implicitly attempted here before executing the method.
 
-    The stream is read without the lock of the client, so the stream's code, or another thread meanwhile, can use
-    the client; if the session is disconnected meanwhile, the transfer fails when the read returns.  An exchange and
-    a poll operation of the client are refused with \c SFTP-EXCHANGE-BUSY while the stream is read.
+    The stream is read without the lock of the client, so the stream's code, or another thread meanwhile, can inspect
+    the client or disconnect it.  While the stream is read on this session, another SFTP operation or
+    @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same client is refused at once with \c SFTP-EXCHANGE-BUSY,
+    and @ref isAlive() / @ref isAliveEx() send no request and answer from what is known about the connection.
+    Disconnecting the session closes the transfer's handle (the transfer fails when the read returns) and allows
+    opening a new session for ordinary SFTP operations; an exchange and a poll operation of the client remain refused
+    with \c SFTP-EXCHANGE-BUSY until the read returns.
 
     @param input_stream the input stream to upload to the server
     @param remote_path the remote path name on the server
@@ -920,6 +929,7 @@ int SFTPClient::transferFile(string local_path, string remote_path, timeout time
 
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SFTP protocol response; server returned an error message
     @throw SFTPCLIENT-PUT-ERROR the session was disconnected while the stream was read
+    @throw SFTP-EXCHANGE-BUSY another transfer stream callback owns the client's session
     @throw SFTPCLIENT-TIMEOUT timeout in network operation
 
     @see
@@ -937,7 +947,13 @@ int SFTPClient::put(Qore::InputStream[InputStream] input_stream, string remote_p
 }
 
 //! Streams a file to exclusive staging and commits the verified content.
-/** @param input_stream source, for example a FileInputStream
+/** While the input stream is read on this session, another SFTP operation or
+    @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same client is refused at once with
+    \c SFTP-EXCHANGE-BUSY, and @ref isAlive() / @ref isAliveEx() send no request and answer from what is known about
+    the connection.  Disconnecting the session fails the exchange when the read returns; an exchange and a poll
+    operation of the client remain refused with \c SFTP-EXCHANGE-BUSY until the read returns.
+
+    @param input_stream source, for example a FileInputStream
      @param spec qualified endpoint agreement, paths, length and optional producer SHA-256
      @param timeout network operation timeout;
         the server has this time for each of its answers, see @ref ssh2timeouts
@@ -1027,7 +1043,8 @@ string SFTPClient::chdir(string path, timeout timeout = 60s) [flags=NAMED_ARGS] 
     If a connection has not yet been established, it is NOT attempted before executing the method.  A connection on
     which the server does not answer in time is closed.
 
-    While a @ref startPollGetFile() "poll operation" is in progress, no request is sent: the method returns
+    While a @ref startPollGetFile() "poll operation" is in progress, or while a transfer stream of @ref get(),
+    @ref put(), or @ref publishVerified() is in use on the session, no request is sent: the method returns
     @ref True if the SFTP session is there and the server has not closed the connection, as far as this is known.
 
     This variant does not throw exceptions due to I/O errors or timeouts.
@@ -1050,7 +1067,8 @@ bool SFTPClient::isAlive(timeout timeout_ms = 60s) [flags=NAMED_ARGS] {
     If a connection has not yet been established, it is NOT attempted before executing the method.  A connection on
     which the server does not answer in time is closed.
 
-    While a @ref startPollGetFile() "poll operation" is in progress, no request is sent: the method returns
+    While a @ref startPollGetFile() "poll operation" is in progress, or while a transfer stream of @ref get(),
+    @ref put(), or @ref publishVerified() is in use on the session, no request is sent: the method returns
     @ref True if the SFTP session is there and the server has not closed the connection, as far as this is known.
 
     This variant throws exceptions if I/O errors or timeouts are encountered.

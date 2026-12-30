@@ -140,7 +140,9 @@ class SFTPClient : public SSH2Client {
     // Protected by m: the handles of the operations whose stream callbacks run with m released (get(), put() and
     // the upload of an exchange).  A callback, or another thread while it runs, can disconnect the session: a
     // disconnect closes these handles while the session is still there, and each operation fails when its callback
-    // returns.  An exchange and a poll operation are refused while one runs.
+    // returns.  While any handle here is still open, other SFTP operations and connect() on the client are refused
+    // at once with SFTP-EXCHANGE-BUSY, and isAlive()/isAliveEx() send no request.  An exchange and a poll operation
+    // are refused while any callback runs, even after a disconnect.
     std::vector<QSftpHelper*> stream_callbacks;
 
     //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed
@@ -165,13 +167,42 @@ class SFTPClient : public SSH2Client {
         SFTPClient& client;
         QSftpHelper& handle;
     };
+
+    //! Returns true if a transfer stream callback still holds an open SFTP handle on the session
+    DLLLOCAL bool hasActiveStreamCallbackUnlocked() const {
+        for (const QSftpHelper* h : stream_callbacks) {
+            if (*h) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    //! Raises \c SFTP-EXCHANGE-BUSY if a transfer stream callback still owns the session
+    /** @return 0 for OK, -1 if an exception was raised
+    */
+    DLLLOCAL int checkStreamCallbackUnlocked(const char* meth, ExceptionSink* xsink) const {
+        if (hasActiveStreamCallbackUnlocked()) {
+            xsink && xsink->raiseException("SFTP-EXCHANGE-BUSY",
+                "cannot call %s() while a stream callback owns this client", meth);
+            return -1;
+        }
+        return 0;
+    }
+
+    //! Raises an exception if a poll operation or an active transfer stream callback owns the session
+    /** @return 0 for OK, -1 if an exception was raised
+    */
+    DLLLOCAL int checkBusyUnlocked(const char* meth, ExceptionSink* xsink) const {
+        return checkPollOpUnlocked(meth, xsink) || checkStreamCallbackUnlocked(meth, xsink) ? -1 : 0;
+    }
     friend class SftpPollOperationPriv;
 
 protected:
     DLLLOCAL virtual ~SFTPClient();
     DLLLOCAL virtual void deref(ExceptionSink*) override;
 
-    //! makes a connection if there is none or if the server has closed it; refused while a poll operation is running
+    //! makes a connection if there is none or if the server has closed it; refused while a poll operation or an active transfer stream callback owns the session
     /** @param meth the name of the method that is called, for the error
         @param timeout_ms the time that the server has for each answer
         @param xsink for the exception

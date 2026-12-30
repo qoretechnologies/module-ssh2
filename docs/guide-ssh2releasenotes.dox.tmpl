@@ -4,6 +4,17 @@
 
     @tableofcontents
 
+    @section ssh2v241 ssh2 Module Version 2.4.1
+    - Fixed: another SFTP operation or @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same
+      @ref Qore::SSH2::SFTPClient "SFTPClient" while a transfer stream of
+      @ref Qore::SSH2::SFTPClient::get() "SFTPClient::get()", @ref Qore::SSH2::SFTPClient::put() "SFTPClient::put()",
+      or @ref Qore::SSH2::SFTPClient::publishVerified() "SFTPClient::publishVerified()" is in use is now refused at
+      once with \c SFTP-EXCHANGE-BUSY instead of waiting until its timeout;
+      @ref Qore::SSH2::SFTPClient::isAlive() "SFTPClient::isAlive()" and
+      @ref Qore::SSH2::SFTPClient::isAliveEx() "SFTPClient::isAliveEx()" send no request and answer from what is known
+      about the connection
+      (<a href="https://github.com/qoretechnologies/qore/issues/10322">qore issue 10322</a>).
+
     @section ssh2v240 ssh2 Module Version 2.4.0
     - Security: @ref Qore::SSH2::SSH2Client "SSH2Client" and @ref Qore::SSH2::SFTPClient "SFTPClient" objects created
       by sandboxed code (when a @ref Qore::SandboxManager "SandboxManager" is active) no longer inherit the process

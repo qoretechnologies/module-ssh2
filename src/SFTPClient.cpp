@@ -177,9 +177,9 @@ void SFTPClient::deref(ExceptionSink* xsink) {
 }
 
 int SFTPClient::sftpEnsureConnectedUnlocked(const char* meth, int timeout_ms, ExceptionSink* xsink) {
-    // a request between two steps of a poll operation would wait for the answers of the operation as well, and could
-    // close the connection under it
-    if (checkPollOpUnlocked(meth, xsink)) {
+    // a request between two steps of a poll operation, or while a transfer stream callback still holds its
+    // handle on the session, would wait for the other operation's answers or close the connection under it
+    if (checkBusyUnlocked(meth, xsink)) {
         return -1;
     }
     if (sftp_session) {
@@ -433,6 +433,10 @@ int SFTPClient::sftpChmod(const char* file, const int mode, int timeout_ms, Exce
 
     AutoLocker al(m);
 
+    if (checkBusyUnlocked("SFTPClient::chmod", xsink)) {
+        return -2;
+    }
+
     QSftpHelper qh(this, SFTPCLIENT_CHMOD_ERROR, "SFTPClient::chmod", timeout_ms, xsink);
 
     if (!file || !file[0]) {
@@ -519,6 +523,10 @@ int SFTPClient::sftpMkdir(const char* dir, const int mode, int timeout_ms, Excep
 
     AutoLocker al(m);
 
+    if (checkBusyUnlocked("SFTPClient::mkdir", xsink)) {
+        return -2;
+    }
+
     QSftpHelper qh(this, "SFTPCLIENT-MKDIR-ERROR", "SFTPClient::mkdir", timeout_ms, xsink);
 
     if (!dir || !dir[0]) {
@@ -560,6 +568,10 @@ int SFTPClient::sftpRmdir(const char* dir, int timeout_ms, ExceptionSink* xsink)
     assert(dir);
 
     AutoLocker al(m);
+
+    if (checkBusyUnlocked("SFTPClient::rmdir", xsink)) {
+        return -2;
+    }
 
     QSftpHelper qh(this, "SFTPCLIENT-RMDIR-ERROR", "SFTPClient::rmdir", timeout_ms, xsink);
 
@@ -790,8 +802,8 @@ bool SFTPClient::socketClosedByServerUnlocked() const {
  */
 bool SFTPClient::sftpIsAliveEx(int timeout_ms, ExceptionSink* xsink) {
     AutoLocker al(m);
-    // no request while a poll operation uses the session: the answer is what is known
-    if (poll_op_in_progress) {
+    // no request while a poll operation or an active transfer stream uses the session: the answer is what is known
+    if (poll_op_in_progress || hasActiveStreamCallbackUnlocked()) {
         return sftp_session && socket.isOpen() && !socketClosedByServerUnlocked();
     }
     return sftpIsAliveUnlocked(timeout_ms, xsink);
@@ -807,7 +819,7 @@ bool SFTPClient::sftpIsAliveEx(int timeout_ms, ExceptionSink* xsink) {
  */
 int SFTPClient::sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const std::function<bool()>& check_peer,
         bool require_known) {
-    if (checkPollOpUnlocked("SFTPClient::connect", xsink)) {
+    if (checkBusyUnlocked("SFTPClient::connect", xsink)) {
         return -1;
     }
 
@@ -1658,6 +1670,10 @@ int SFTPClient::sftpSymlink(const char* target, const char* link_path, int timeo
 
     AutoLocker al(m);
 
+    if (checkBusyUnlocked("SFTPClient::symlink", xsink)) {
+        return -2;
+    }
+
     QSftpHelper qh(this, "SFTPCLIENT-SYMLINK-ERROR", "SFTPClient::symlink", timeout_ms, xsink);
 
     if (!target || !target[0]) {
@@ -1753,6 +1769,10 @@ QoreStringNode* SFTPClient::sftpReadlink(const char* path, int timeout_ms, Excep
 
     AutoLocker al(m);
 
+    if (checkBusyUnlocked("SFTPClient::readlink", xsink)) {
+        return nullptr;
+    }
+
     QSftpHelper qh(this, "SFTPCLIENT-READLINK-ERROR", "SFTPClient::readlink", timeout_ms, xsink);
 
     if (!path || !path[0]) {
@@ -1795,6 +1815,10 @@ int SFTPClient::sftpChown(const char* file, int uid, int gid, int timeout_ms, Ex
     assert(file);
 
     AutoLocker al(m);
+
+    if (checkBusyUnlocked("SFTPClient::chown", xsink)) {
+        return -2;
+    }
 
     QSftpHelper qh(this, "SFTPCLIENT-CHOWN-ERROR", "SFTPClient::chown", timeout_ms, xsink);
 
@@ -1857,6 +1881,10 @@ QoreHashNode* SFTPClient::sftpStatvfs(const char* path, int timeout_ms, Exceptio
     assert(path);
 
     AutoLocker al(m);
+
+    if (checkBusyUnlocked("SFTPClient::statvfs", xsink)) {
+        return nullptr;
+    }
 
     QSftpHelper qh(this, "SFTPCLIENT-STATVFS-ERROR", "SFTPClient::statvfs", timeout_ms, xsink);
 

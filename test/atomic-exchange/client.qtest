@@ -148,6 +148,7 @@ class ExchangeTest inherits QUnit::Test {
         assertEq("INPUT-CANCELLED", interrupted.error);
         assertEq("prior", ReadOnlyFile::readTextFile(remote));
         interrupted = c.publishVerified(new GeneratedInput(1, nothing sub() {
+            assertThrows("SFTP-EXCHANGE-BUSY", sub() { c.stat(remote); });
             assertThrows("SFTP-EXCHANGE-BUSY", sub() { c.startPollGetFile(remote); });
             c.disconnect();
             assertThrows("SFTP-EXCHANGE-BUSY", sub() { c.startPollGetFile(remote); });
