@@ -257,6 +257,8 @@ private:
     bool explicit_key_files;
     bool explicit_key_data;
     bool auto_key_files;
+    // true if the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code
+    bool auto_known_hosts_omitted = false;
     // whether the client can log in with the name, key files and SSH agent of the user running the process; the
     // process-wide default when the client was created (never enabled by default for sandboxed callers), or the value
     // given to setProcessLogin()

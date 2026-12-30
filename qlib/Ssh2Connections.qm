@@ -72,7 +72,9 @@ module Ssh2Connections {
     verification by default. An explicit value overrides the default for that connection.
     Set <tt>host_key_policy</tt> to <tt>reject</tt>, <tt>tofu</tt>, or <tt>tofu-session</tt>.
     An omitted <tt>known_hosts</tt> inherits the configured path, normally the local user's
-    <tt>~/.ssh/known_hosts</tt>. An empty string disables the path for this connection.
+    <tt>~/.ssh/known_hosts</tt> (for unsandboxed code; clients created by sandboxed code do not inherit
+    <tt>~/.ssh/known_hosts</tt> unless trusted host code enables process login on the connection). An empty string
+    disables the path for this connection.
     See @ref host_key_verification_bp for policy behavior and @ref embedding_multitenant for process defaults.
 
     The <tt>expected_host_key</tt> option pins the connection to one host key without a known_hosts file: an

@@ -10,6 +10,12 @@
       user's login (OS username, <tt>~/.ssh/id_rsa</tt> default keys, <tt>SSH_AUTH_SOCK</tt> agent, or auto-resolved
       <tt>~/.ssh/known_hosts</tt>) regardless of the sandbox's filesystem or network policy, even when
       @ref Qore::SSH2::SSH2Base::getDefaultProcessLogin() "SSH2Base::getDefaultProcessLogin()" is @ref Qore::True "True".
+      When the automatic <tt>~/.ssh/known_hosts</tt> file is omitted for a sandboxed client, host key verification
+      refuses both \c SSH2_HOSTKEY_TOFU and \c SSH2_HOSTKEY_TOFU_SESSION with \c SSH2-HOSTKEY-ERROR until the caller
+      configures a file with @ref Qore::SSH2::SSH2Base::setKnownHostsFile() "setKnownHostsFile()" (or explicitly passes
+      \c "" to opt into session-only trust without a file), a host key store, or an expected host key; calling
+      @ref Qore::SSH2::SSH2Base::setProcessLogin() "setProcessLogin(True)" from trusted host code (or on a host-owned
+      connection object) restores the automatic <tt>~/.ssh/known_hosts</tt> file as well.
       Clients created by unsandboxed host code and lent to sandboxed code keep their process login, and explicit
       credentials (password, in-memory key data, explicitly named key files allowed by policy, or client identity
       providers) continue to work.

@@ -849,7 +849,8 @@ SSH2Base::setDefaultKnownHostsFile("");
     Controls which known_hosts file newly-constructed @ref SSH2Client and @ref SFTPClient objects
     use by default (unless overridden on the object with @ref setKnownHostsFile()):
     - \a path = @ref nothing "NOTHING": use the built-in default (the local OS user's
-      <tt>~/.ssh/known_hosts</tt>, when filesystem access is permitted)
+      <tt>~/.ssh/known_hosts</tt>, for unsandboxed code when filesystem access is permitted; omitted for clients
+      created by sandboxed code unless trusted host code enables process login on the client)
     - \a path = an empty string (\c ""): do not use any implicit known_hosts file; intended for
       embedding applications where the OS user running the process is unrelated to the logical user
       making the connection, so the OS user's <tt>~/.ssh/known_hosts</tt> must not be used. Host

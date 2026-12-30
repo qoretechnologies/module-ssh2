@@ -129,6 +129,21 @@ string sub connect_with_host_key_check(string url, string user, binary priv_data
     }
 }
 
+string sub connect_conn_host_key(string url, hash<auto> opts) {
+    Ssh2ClientConnection conn({\"name\": \"t\", \"url\": url, \"opts\": opts});
+    try {
+        SSH2Client sc = conn.get();
+        on_exit sc.disconnect(2s);
+        return \"ok:\" + (sc.getAuthenticatedWith() ?? \"\");
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err + \":\" + ex.desc;
+    }
+}
+
+*string sub get_conn_known_hosts(AbstractSsh2Connection conn) {
+    return conn.get(False).getKnownHostsFile();
+}
+
 string sub connect_lent(SSH2Base sc) {
     sc.connect(5s);
     on_exit sc.disconnect();
@@ -476,12 +491,61 @@ class Ssh2SandboxProcessLoginTest inherits QUnit::Test {
         binary pub_data = ReadOnlyFile::readBinaryFile(client_pub);
         string url = sprintf("ssh://127.0.0.1:%d", sshd_port);
 
-        # 1. With no known_hosts configured (auto ~/.ssh/known_hosts omitted for sandbox), default verification
-        #    refuses the connection with an error naming setKnownHostsFile()
+        # 1. With no known_hosts configured (auto ~/.ssh/known_hosts omitted for sandbox), ALL policies fail closed:
+        #    - default persistent TOFU refuses with SSH2-HOSTKEY-ERROR naming setKnownHostsFile()
         string no_kh_res = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
             NOTHING, NOTHING);
         assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", no_kh_res,
-            "missing known_hosts refuses connection and names setKnownHostsFile()");
+            "missing known_hosts refuses TOFU and names setKnownHostsFile()");
+
+        #    - SSH2_HOSTKEY_TOFU_SESSION on the client is also refused until setKnownHostsFile("") is called on purpose
+        string tofu_sess_client = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            NOTHING, SSH2_HOSTKEY_TOFU_SESSION);
+        assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", tofu_sess_client,
+            "missing known_hosts refuses TOFU_SESSION on client and names setKnownHostsFile()");
+
+        #    - SSH2_HOSTKEY_TOFU_SESSION as process default is also refused
+        {
+            int saved_policy = SSH2Base::getDefaultHostKeyPolicy();
+            on_exit SSH2Base::setDefaultHostKeyPolicy(saved_policy);
+            SSH2Base::setDefaultHostKeyPolicy(SSH2_HOSTKEY_TOFU_SESSION);
+            string tofu_sess_default = p.callFunction("connect_with_host_key_check", url, current_user, priv_data,
+                pub_data, NOTHING, NOTHING);
+            assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", tofu_sess_default,
+                "missing known_hosts refuses TOFU_SESSION as process default");
+        }
+
+        #    - SSH2_HOSTKEY_TOFU_SESSION as a connection option is also refused
+        string conn_url = sprintf("ssh://%s@127.0.0.1:%d", current_user, sshd_port);
+        string tofu_sess_conn = p.callFunction("connect_conn_host_key", conn_url, {
+            "keyfile": client_priv,
+            "host_key_policy": "tofu-session",
+        });
+        assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", tofu_sess_conn,
+            "missing known_hosts refuses tofu-session as connection option");
+
+        #    - SSH2_HOSTKEY_REJECT with no known_hosts is also refused
+        string reject_no_kh = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            NOTHING, SSH2_HOSTKEY_REJECT);
+        assertRegex("^SSH2-HOSTKEY-UNKNOWN:", reject_no_kh,
+            "missing known_hosts refuses REJECT with SSH2-HOSTKEY-UNKNOWN");
+
+        #    - Explicitly calling setKnownHostsFile("") (or known_hosts: "") opts into TOFU_SESSION without a file
+        assertEq("ok:publickey", p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            "", SSH2_HOSTKEY_TOFU_SESSION),
+            "TOFU_SESSION accepted after explicit setKnownHostsFile(\"\")");
+        assertEq("ok:publickey", p.callFunction("connect_conn_host_key", conn_url, {
+            "keyfile": client_priv,
+            "host_key_policy": "tofu-session",
+            "known_hosts": "",
+        }), "tofu-session accepted on connection after explicit known_hosts: \"\"");
+
+        #    - Host-owned connection with setProcessLogin(True) restores automatic ~/.ssh/known_hosts for borrower
+        Ssh2ClientConnection host_conn({"name": "host-pl", "url": conn_url});
+        host_conn.setProcessLogin(True);
+        *string restored_kh = p.callFunction("get_conn_known_hosts", host_conn);
+        assertTrue(restored_kh.val() && restored_kh.endsWith("/.ssh/known_hosts"),
+            "host setProcessLogin(True) restores automatic ~/.ssh/known_hosts for lent connection");
 
         # 2. Unknown key under SSH2_HOSTKEY_REJECT with an empty explicit known_hosts file is refused
         string test_kh = tmp.path + "/sandbox_kh";
