@@ -1489,19 +1489,33 @@ size_t SFTPClient::sftpPutFile(const char* outb, size_t towrite, const char* fna
 
     size_t size = 0;
     while (size < towrite) {
-        ssize_t rc;
-        while ((rc = libssh2_sftp_write(*qh, outb + size, towrite - size)) == LIBSSH2_ERROR_EAGAIN) {
-            if (qh.waitSocket()) {
+        size_t chunk = towrite - size;
+        if (chunk > QSSH2_SFTP_WRITE_CHUNK_SIZE) {
+            chunk = QSSH2_SFTP_WRITE_CHUNK_SIZE;
+        }
+        // issue #2633: if libssh2_sftp_write() returns less than the buffer size, then we have to keep sending that data
+        // and cannot change the transfer buffer: https://www.libssh2.org/libssh2_sftp_write.html
+        // Chunking to QSSH2_SFTP_WRITE_CHUNK_SIZE (256 KiB) keeps pipelined writes well below the SSH channel
+        // window (2 MiB in OpenSSH) so an early write failure does not leave a half-sent SSH_FXP_WRITE packet
+        // stalling handle close, while still allowing libssh2 to pipeline ~8-9 packets per RTT.
+        size_t total = 0;
+        while (total < chunk) {
+            ssize_t rc;
+            while ((rc = libssh2_sftp_write(*qh, outb + size + total, chunk - total)) == LIBSSH2_ERROR_EAGAIN) {
+                if (qh.waitSocket()) {
+                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                    return -1;
+                }
+            }
+            if (rc < 0) {
+                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD ", total to write: " QLLD,
+                    chunk - total, file.c_str(), size + total, towrite);
                 sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
                 return -1;
             }
+            total += rc;
         }
-        if (rc < 0) {
-            qh.err("libssh2_sftp_write(" QLLD " failed while writing '%s', total written: " QLLD ", total to write: " QLLD, towrite - size, file.c_str(), size, towrite);
-            sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
-            return -1;
-        }
-        size += rc;
+        size += total;
     }
     assert(size == towrite);
 
@@ -1571,8 +1585,8 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
     size_t size = 0;
     while (size < towrite) {
         size_t bs = towrite - size;
-        if (bs > QSSH2_BUFSIZE)
-            bs = QSSH2_BUFSIZE;
+        if (bs > QSSH2_SFTP_WRITE_CHUNK_SIZE)
+            bs = QSSH2_SFTP_WRITE_CHUNK_SIZE;
 
         if (f.readBinary(**buf, bs, xsink)) {
             sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
@@ -1644,15 +1658,15 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
 
     size_t size = 0;
 
-    // allocate a buffer for reading
-    std::unique_ptr<char[]> buf(new char[QSSH2_BUFSIZE]);
+    // allocate a buffer for reading on the heap (256 KiB, matching sftpPutFile/sftpTransferFile)
+    std::unique_ptr<char[]> buf(new char[QSSH2_SFTP_WRITE_CHUNK_SIZE]);
 
     while (true) {
         int64 r;
         {
             StreamCallbackHelper callback(*this, qh);
             AutoUnlocker unlocker(m);
-            r = is->read(buf.get(), QSSH2_BUFSIZE, xsink);
+            r = is->read(buf.get(), QSSH2_SFTP_WRITE_CHUNK_SIZE, xsink);
         }
         // another operation may have used the session while the lock was released; the mode is set before any
         // return, so that the handle is also closed in non-blocking mode
@@ -1667,9 +1681,9 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
             sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
             return -1;
         }
-        if (r < 0 || r > QSSH2_BUFSIZE) {
+        if (r < 0 || r > QSSH2_SFTP_WRITE_CHUNK_SIZE) {
             xsink->raiseException("SFTPCLIENT-PUT-ERROR", "the input stream says that it read " QLLD " bytes, with a "
-                "limit of %d; total written: " QLLD " while writing '%s'", r, QSSH2_BUFSIZE, (int64)size, file.c_str());
+                "limit of %d; total written: " QLLD " while writing '%s'", r, QSSH2_SFTP_WRITE_CHUNK_SIZE, (int64)size, file.c_str());
             sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
             return -1;
         }
@@ -2141,7 +2155,8 @@ QoreHashNode* SFTPClient::sftpInfo(ExceptionSink* xsink) {
 }
 
 void QSftpHelper::err(const char* fmt, ...) {
-    // Capture libssh2 session error, message text, and SFTP error before tryClose() overwrites them
+    // Capture libssh2 session error, message text, and SFTP error before closing the handle overwrites them.
+    // Close into a temporary sink so a secondary close timeout/EOF cannot clobber the primary error.
     bool has_session = (client->ssh_session != nullptr);
     int session_err = has_session ? libssh2_session_last_errno(client->ssh_session) : 0;
     unsigned long sftp_err = client->sftp_session ? libssh2_sftp_last_error(client->sftp_session) : 0;
@@ -2152,7 +2167,11 @@ void QSftpHelper::err(const char* fmt, ...) {
             err_msg = raw_msg;
         }
     }
-    tryClose();
+    if (sftp_handle) {
+        ExceptionSink close_xsink;
+        closeIntern(&close_xsink);
+        close_xsink.clear();
+    }
 
     va_list args;
     QoreStringNode* desc = new QoreStringNode;
@@ -2182,7 +2201,11 @@ void QSftpHelper::err(int session_err, unsigned long sftp_err, const char* fmt, 
             err_msg_ptr = err_msg.c_str();
         }
     }
-    tryClose();
+    if (sftp_handle) {
+        ExceptionSink close_xsink;
+        closeIntern(&close_xsink);
+        close_xsink.clear();
+    }
 
     va_list args;
     QoreStringNode* desc = new QoreStringNode;
@@ -2198,7 +2221,7 @@ void QSftpHelper::err(int session_err, unsigned long sftp_err, const char* fmt, 
     client->doSessionErrUnlocked(xsink, desc, session_err, sftp_err, err_msg_ptr);
 }
 
-int QSftpHelper::closeIntern() {
+int QSftpHelper::closeIntern(ExceptionSink* close_xsink) {
     assert(sftp_handle);
 
     QoreSocketTimeoutHelper th(client->socket, meth);
@@ -2206,8 +2229,11 @@ int QSftpHelper::closeIntern() {
     // close the handle
     int rc;
     while (client->mustRepeatUnlocked(rc = libssh2_sftp_close_handle(sftp_handle))) {
-        if (serverClosedChannel()
-            || client->waitSocketUnlocked(xsink, SFTPCLIENT_TIMEOUT, errstr, meth, timeout_ms, true)) {
+        bool eof = client->serverClosedSftpUnlocked();
+        if (eof && close_xsink) {
+            close_xsink->raiseException(errstr, "the server closed the SFTP channel in %s(); closing connection", meth);
+        }
+        if (eof || client->waitSocketUnlocked(close_xsink, SFTPCLIENT_TIMEOUT, errstr, meth, timeout_ms, true)) {
             // libssh2 retains the handle on EAGAIN: the transport is shut down, so that the next close observes EOF
             // and releases its handle state
             client->shutdownTransportUnlocked();
@@ -2215,7 +2241,7 @@ int QSftpHelper::closeIntern() {
                 rc = libssh2_sftp_close_handle(sftp_handle);
             } while (client->mustRepeatUnlocked(rc));
             sftp_handle = nullptr;
-            client->disconnectUnlocked(true, 10, nullptr, xsink);
+            client->disconnectUnlocked(true, 10, nullptr, close_xsink);
             break;
         }
     }

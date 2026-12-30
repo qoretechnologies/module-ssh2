@@ -208,6 +208,22 @@ class SftpPartialTransferTest inherits QUnit::Test {
         assertThrows("SSH2-ERROR", \c.putFile(), (payload, "/refuse-write-putfile.bin", 0644, 10s));
         assertFalse(is_file(root + "/refuse-write-putfile.bin"),
             "partial remote file must be removed after putFile write refusal");
+
+        # Large (> SSH channel window) putFile() whose 2nd write is refused must fail with the
+        # SFTP protocol error rather than timing out in handle close, and must remove the partial file
+        binary large_payload = binary(strmul("L", 8 * 1024 * 1024));
+        *hash<ExceptionInfo> caught;
+        try {
+            c.putFile(large_payload, "/refuse-write-putfile-8mb.bin", 0644, 3s);
+        } catch (hash<ExceptionInfo> ex) {
+            caught = ex;
+        }
+        assertTrue(exists caught, "8 MiB putFile() must raise on refused write");
+        assertEq("SSH2-ERROR", caught.err, "8 MiB putFile() must report SSH2-ERROR, not timeout");
+        assertFalse(caught.desc.contains("would block"), "8 MiB putFile() must report real SFTP error");
+        assertFalse(caught.desc.contains("sftp error code 0"), "8 MiB putFile() must not report sftp error code 0");
+        assertFalse(is_file(root + "/refuse-write-putfile-8mb.bin"),
+            "partial remote file must be removed after 8 MiB putFile write refusal");
     }
 
     private sftpPutRemoveRefusalTest() {
@@ -257,6 +273,28 @@ class SftpPartialTransferTest inherits QUnit::Test {
         int n2 = c.put(new BinaryInputStream(d2), "/clean.bin", 10s);
         assertEq(d2.size(), n2);
         assertEq(d2, ReadOnlyFile::readBinaryFile(root + "/clean.bin"));
+
+        # Verify exact transfer across the 256 KiB chunk boundary for putFile(), put(), and transferFile()
+        foreach int sz in (262143, 262144, 262145, 524289) {
+            binary data = binary(strmul("0123456789abcdef", sz / 16) + substr("0123456789abcdef", 0, sz % 16));
+            string pf = sprintf("/chunk-pf-%d.bin", sz);
+            assertEq(sz, c.putFile(data, pf, 0644, 10s), sprintf("putFile size %d", sz));
+            assertEq(data, ReadOnlyFile::readBinaryFile(root + pf), sprintf("putFile content %d", sz));
+
+            string ps = sprintf("/chunk-ps-%d.bin", sz);
+            assertEq(sz, c.put(new BinaryInputStream(data), ps, 10s), sprintf("put size %d", sz));
+            assertEq(data, ReadOnlyFile::readBinaryFile(root + ps), sprintf("put content %d", sz));
+        }
+        string local_src = dir.path + "/transfer-262145.bin";
+        binary tdata = binary(strmul("T", 262145));
+        {
+            File tf();
+            tf.open2(local_src, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+            tf.write(tdata);
+            tf.close();
+        }
+        assertEq(tdata.size(), c.transferFile(local_src, "/chunk-tf-262145.bin", 10s, 0644));
+        assertEq(tdata, ReadOnlyFile::readBinaryFile(root + "/chunk-tf-262145.bin"));
     }
 
     private sftpKilledConnectionErrorTextTest() {

@@ -52,6 +52,7 @@
 
 // for maximum SSH2 performance, a 32K buffer is needed
 #define QSSH2_BUFSIZE 32768
+#define QSSH2_SFTP_WRITE_CHUNK_SIZE (256 * 1024)
 
 // the buffer of an SFTP read of a whole file: libssh2 asks for up to four times the buffer ahead, so the size sets
 // how much data is in flight on a link with a long round trip; sftp_read() returns the data that has arrived

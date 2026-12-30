@@ -62,7 +62,10 @@ private:
     int timeout_ms;
     ExceptionSink* xsink;
 
-    DLLLOCAL int closeIntern();
+    DLLLOCAL int closeIntern(ExceptionSink* close_xsink);
+    DLLLOCAL int closeIntern() {
+        return closeIntern(xsink);
+    }
 
     //! returns true and raises an exception if the server ended the SFTP service, so that no answer can come
     DLLLOCAL bool serverClosedChannel();
