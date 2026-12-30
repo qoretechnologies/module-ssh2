@@ -148,6 +148,9 @@ class SFTPClient : public SSH2Client {
     // are refused while any callback runs, even after a disconnect.
     std::vector<QSftpHelper*> stream_callbacks;
 
+    //! Monotonic counter incremented on every SFTP session init and shutdown (protected by m)
+    uint64_t sftp_session_gen = 0;
+
     //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed
     SftpPollOperationPriv* poll_op = nullptr;
 
@@ -255,7 +258,7 @@ protected:
 
     //! Removes a partial remote file created by this upload call on failure, keeping the first exception in \a xsink
     DLLLOCAL void sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::string& file, bool created_file,
-            int timeout_ms, ExceptionSink* xsink);
+            uint64_t upload_session_gen, int timeout_ms, ExceptionSink* xsink);
 
     DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms,
         AbstractDisconnectionHelper* adh = nullptr, ExceptionSink* xsink = nullptr) override;

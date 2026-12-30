@@ -161,6 +161,7 @@ void SFTPClient::doShutdown(int timeout_ms, ExceptionSink* xsink) {
                 timeout_ms, true);
         }
         sftp_session = nullptr;
+        ++sftp_session_gen;
     }
 }
 
@@ -862,6 +863,7 @@ int SFTPClient::sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const 
                 }
             }
         } while (!sftp_session);
+        ++sftp_session_gen;
     }
 
     if (sftppath.empty()) {
@@ -1371,7 +1373,7 @@ bool SFTPClient::sftpOpenForUploadUnlocked(QSftpHelper& qh, const std::string& f
 }
 
 void SFTPClient::sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::string& file, bool created_file,
-        int timeout_ms, ExceptionSink* xsink) {
+        uint64_t upload_session_gen, int timeout_ms, ExceptionSink* xsink) {
     if (!created_file) {
         return;
     }
@@ -1381,6 +1383,13 @@ void SFTPClient::sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::st
                 file.c_str());
         }
     };
+
+    // Never unlink on a different SFTP connection (e.g. if a stream callback or another thread disconnected
+    // and reconnected the client while m was released); a new transfer may have created the same path there.
+    if (!sftp_session || !ssh_session || sftp_session_gen != upload_session_gen) {
+        append_partial_note();
+        return;
+    }
 
     // Check cancellation without disturbing the caller's original exception
     {
@@ -1395,7 +1404,7 @@ void SFTPClient::sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::st
         }
     }
 
-    if (!sftp_session || !ssh_session || timeout_ms == 0) {
+    if (timeout_ms == 0) {
         if (qh) {
             qh.closeForDisconnect(0);
         }
@@ -1481,9 +1490,10 @@ size_t SFTPClient::sftpPutFile(const char* outb, size_t towrite, const char* fna
     QSftpHelper qh(this, "SFTPCLIENT-PUTFILE-ERROR", "SFTPClient::putFile", timeout_ms, xsink);
 
     bool created_file = false;
-    if (!sftpOpenForUploadUnlocked(qh, file, mode, "put (open)", created_file)) {
+    if (!sftpOpenForUploadUnlocked(qh, file, mode, "putFile (open)", created_file)) {
         return -1;
     }
+    const uint64_t upload_session_gen = sftp_session_gen;
 
     QoreSocketThroughputHelper th(socket, true);
 
@@ -1503,14 +1513,14 @@ size_t SFTPClient::sftpPutFile(const char* outb, size_t towrite, const char* fna
             ssize_t rc;
             while ((rc = libssh2_sftp_write(*qh, outb + size + total, chunk - total)) == LIBSSH2_ERROR_EAGAIN) {
                 if (qh.waitSocket()) {
-                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
                     return -1;
                 }
             }
             if (rc < 0) {
-                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD ", total to write: " QLLD,
-                    chunk - total, file.c_str(), size + total, towrite);
-                sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD
+                    ", total to write: " QLLD, chunk - total, file.c_str(), size + total, towrite);
+                sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
                 return -1;
             }
             total += rc;
@@ -1526,7 +1536,7 @@ size_t SFTPClient::sftpPutFile(const char* outb, size_t towrite, const char* fna
         if (!*xsink && rc && rc != LIBSSH2_ERROR_EAGAIN) {
             qh.err("libssh2_sftp_close_handle() returned an error while closing '%s'", file.c_str());
         }
-        sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+        sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
         return -1;
     }
 
@@ -1576,6 +1586,7 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
     if (!sftpOpenForUploadUnlocked(qh, file, mode, "transferFile (open)", created_file)) {
         return -1;
     }
+    const uint64_t upload_session_gen = sftp_session_gen;
 
     SimpleRefHolder<BinaryNode> buf(new BinaryNode);
     // issue #2982: do not preallocate the binary buffer here; it will be managed in the QoreFile::readbinary() call below
@@ -1589,7 +1600,7 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
             bs = QSSH2_SFTP_WRITE_CHUNK_SIZE;
 
         if (f.readBinary(**buf, bs, xsink)) {
-            sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+            sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
             return -1;
         }
 
@@ -1602,13 +1613,14 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
         while (true) {
             while ((rc = libssh2_sftp_write(*qh, (const char*)buf->getPtr() + total, buf->size() - total)) == LIBSSH2_ERROR_EAGAIN) {
                 if (qh.waitSocket()) {
-                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
                     return -1;
                 }
             }
             if (rc < 0) {
-                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD ", total to write: " QLLD, towrite - size, file.c_str(), size, towrite);
-                sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD
+                    ", total to write: " QLLD, towrite - size, file.c_str(), size, towrite);
+                sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
                 return -1;
             }
             assert((size_t)rc <= (buf->size() - total));
@@ -1628,7 +1640,7 @@ int64 SFTPClient::sftpTransferFile(const char* local_path, const char* remote_pa
         if (!*xsink && rc && rc != LIBSSH2_ERROR_EAGAIN) {
             qh.err("libssh2_sftp_close_handle() returned an error while closing '%s'", file.c_str());
         }
-        sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+        sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
         return -1;
     }
 
@@ -1653,6 +1665,7 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
     if (!sftpOpenForUploadUnlocked(qh, file, mode, "put (open)", created_file)) {
         return -1;
     }
+    const uint64_t upload_session_gen = sftp_session_gen;
 
     QoreSocketThroughputHelper th(socket, true);
 
@@ -1672,19 +1685,20 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
         // return, so that the handle is also closed in non-blocking mode
         setBlockingUnlocked(false);
         if (*xsink) {
-            sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+            sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
             return -1;
         }
         if (!qh) {
             xsink->raiseException("SFTPCLIENT-PUT-ERROR", "the session was closed while the input stream was read; "
                 "total written: " QLLD " while writing '%s'", (int64)size, file.c_str());
-            sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+            sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
             return -1;
         }
         if (r < 0 || r > QSSH2_SFTP_WRITE_CHUNK_SIZE) {
             xsink->raiseException("SFTPCLIENT-PUT-ERROR", "the input stream says that it read " QLLD " bytes, with a "
-                "limit of %d; total written: " QLLD " while writing '%s'", r, QSSH2_SFTP_WRITE_CHUNK_SIZE, (int64)size, file.c_str());
-            sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                "limit of %d; total written: " QLLD " while writing '%s'", r, QSSH2_SFTP_WRITE_CHUNK_SIZE,
+                (int64)size, file.c_str());
+            sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
             return -1;
         }
         if (!r) {
@@ -1698,13 +1712,14 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
             ssize_t rc;
             while ((rc = libssh2_sftp_write(*qh, buf.get() + total, r - total)) == LIBSSH2_ERROR_EAGAIN) {
                 if (qh.waitSocket()) {
-                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                    sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
                     return -1;
                 }
             }
             if (rc < 0) {
-                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD, r, file.c_str(), size);
-                sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+                qh.err("libssh2_sftp_write(" QLLD ") failed while writing '%s', total written: " QLLD,
+                    r, file.c_str(), size);
+                sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
                 return -1;
             }
             total += rc;
@@ -1721,7 +1736,7 @@ int64 SFTPClient::sftpPut(InputStream *is, const char* remote_path, int mode, in
         if (!*xsink && rc && rc != LIBSSH2_ERROR_EAGAIN) {
             qh.err("libssh2_sftp_close_handle() returned an error while closing '%s'", file.c_str());
         }
-        sftpCleanupPartialUploadUnlocked(qh, file, created_file, timeout_ms, xsink);
+        sftpCleanupPartialUploadUnlocked(qh, file, created_file, upload_session_gen, timeout_ms, xsink);
         return -1;
     }
 

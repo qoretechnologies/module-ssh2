@@ -70,6 +70,34 @@ class ShortInputStream inherits InputStream {
     }
 }
 
+#! InputStream that triggers a disconnect+reconnect+upload callback on its second read
+class ReconnectInputStream inherits InputStream {
+    private {
+        code cb;
+        int reads = 0;
+        bool fail;
+    }
+
+    constructor(code cb, bool fail) {
+        self.cb = cb;
+        self.fail = fail;
+    }
+
+    *binary read(int limit) {
+        if (++reads == 2) {
+            cb();
+            if (fail) {
+                throw "STREAM-READ-FAIL", "after the reconnect";
+            }
+        }
+        return reads > 2 ? NOTHING : binary(strmul("o", 1000));
+    }
+
+    int peek() {
+        return ord("o");
+    }
+}
+
 class SftpPartialTransferTest inherits QUnit::Test {
     private {
         TmpDir dir;
@@ -99,6 +127,8 @@ class SftpPartialTransferTest inherits QUnit::Test {
             \sftpExclServerQuirksTest());
         addTestCase("SFTP putFile(): killed connection during write preserves write error text",
             \sftpKilledConnectionErrorTextTest());
+        addTestCase("SFTP put(): reconnect during stream read does not delete file completed on new session",
+            \sftpPutReconnectDoesNotDeleteNewFileTest());
         addTestCase("SCP scpPut(): source error and short stream stop and close cleanly", \scpPutBrokenTransferTest());
         set_return_value(main());
     }
@@ -310,6 +340,33 @@ class SftpPartialTransferTest inherits QUnit::Test {
         assertTrue(exists caught, "killed connection during write must raise an exception");
         assertFalse(caught.desc.contains("FXP_CLOSE"),
             sprintf("write error text must come from the failed write, not handle close: %y", caught.desc));
+    }
+
+    private sftpPutReconnectDoesNotDeleteNewFileTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        foreach bool fail in (False, True) {
+            SFTPClient c = makeClient();
+            string name = sprintf("/reconnect-%y.bin", fail);
+            ReconnectInputStream is(sub () {
+                c.disconnect();
+                c.putFile(binary("complete"), name, 0644, 10s);
+            }, fail);
+            *hash<ExceptionInfo> caught;
+            try {
+                c.put(is, name, 10s);
+            } catch (hash<ExceptionInfo> ex) {
+                caught = ex;
+            }
+            assertTrue(exists caught, sprintf("put() must raise after reconnect (fail=%y)", fail));
+            assertEq(fail ? "STREAM-READ-FAIL" : "SFTPCLIENT-PUT-ERROR", caught.err,
+                sprintf("expected error code (fail=%y)", fail));
+            assertTrue(caught.desc.contains("failed to remove partial remote file"),
+                sprintf("must note partial file when session changed (fail=%y): %y", fail, caught.desc));
+            assertTrue(is_file(root + name),
+                sprintf("completed file from new session must still exist (fail=%y)", fail));
+            assertEq(binary("complete"), ReadOnlyFile::readBinaryFile(root + name),
+                sprintf("completed file content must be intact (fail=%y)", fail));
+        }
     }
 
     private sftpExclServerQuirksTest() {

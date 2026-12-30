@@ -7,6 +7,13 @@
     @section ssh2v242 ssh2 Module Version 2.4.2
     - @ref Qore::SSH2::SSH2Client::openDirectTcpipChannel() "SSH2Client::openDirectTcpipChannel()" gives the SSH server
       the checked addresses of the destination if the calling code has a network sandbox, and not its name.
+    - Fixed: failed @ref Qore::SSH2::SFTPClient::put() "SFTPClient::put()",
+      @ref Qore::SSH2::SFTPClient::putFile() "SFTPClient::putFile()", and
+      @ref Qore::SSH2::SFTPClient::transferFile() "SFTPClient::transferFile()" uploads now remove the partial remote
+      file they created (without removing pre-existing overwritten files or unlinking across a reconnected session),
+      and @ref Qore::SSH2::SSH2Client::scpPut() "SSH2Client::scpPut()" stops and closes the channel without waiting
+      for server EOF when the source stream fails or ends short
+      (<a href="https://github.com/qoretechnologies/qore/issues/9778">qore issue 9778</a>).
 
     @section ssh2v241 ssh2 Module Version 2.4.1
     - Fixed: another SFTP operation or @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same
