@@ -263,7 +263,8 @@ SSH2Channel SSH2Client::openSessionChannel(timeout timeout = 60s) [flags=NAMED_A
 
     @note The SSH server makes the connection, so it can reach destinations that the calling code could not connect
     to; as with a connection through a proxy, a network sandbox of the calling code must allow the destination as
-    well as the SSH server: \a host is resolved locally and every address it resolves to must be allowed
+    well as the SSH server: \a host is resolved locally and every address it resolves to must be allowed; the SSH
+    server then gets these addresses, one after the other until it can connect to one, and not the name
 
     @since ssh2 2.0 the destination is checked against the network sandbox of the calling code
  */

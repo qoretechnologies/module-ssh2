@@ -1,0 +1,335 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+
+%requires qore >= 3.0
+%requires ssh2 >= 2.4.2
+%requires process
+%requires QUnit
+%requires Util
+%requires FsUtil
+
+%no-child-restrictions
+
+%exec-class Ssh2TunnelAddressTest
+
+#! the code that opens a tunnel, run with and without a sandbox
+const TunnelCode = "
+%modern
+%requires ssh2
+
+string sub tunnel(string url, string key, string host, int port, *string send) {
+    SSH2Client sc(url);
+    sc.setVerifyHostKey(False);
+    sc.setKeys(key);
+    sc.connect();
+    on_exit sc.disconnect();
+    SSH2Channel chan = sc.openDirectTcpipChannel(host, port, timeout: 20s);
+    if (!send.val()) {
+        return \"open\";
+    }
+    chan.write(send, 0, 20s);
+    return chan.readBlock(send.size(), 0, 20s);
+}
+";
+
+#! A DNS server on a loopback address that answers each query for IPv4 addresses with the given ones
+class NameServer {
+    private {
+        Socket sock();
+        int port;
+        list<binary> addrs;
+        Counter done(1);
+        # the numbers of the queries for IPv4 addresses
+        hash<string, bool> queries = {};
+
+        #! the data that ends the server
+        const Stop = <53544f50>;
+    }
+
+    constructor(list<binary> addrs) {
+        self.addrs = addrs;
+        sock.bindINET("127.0.0.1", "0", False, AF_INET, SOCK_DGRAM);
+        port = sock.getSocketInfo().port;
+        background run();
+    }
+
+    string getServer() {
+        return "127.0.0.1:" + port;
+    }
+
+    #! the number of lookups of IPv4 addresses that were answered; they must have ended
+    /** A query that is sent again, as its answer came late, has the number of the first one
+    */
+    int getQueries() {
+        return queries.size();
+    }
+
+    stop() {
+        Socket s();
+        s.bindINET("127.0.0.1", "0", False, AF_INET, SOCK_DGRAM);
+        drive(s.startPollSendTo("127.0.0.1", port, Stop));
+        done.waitForZero();
+    }
+
+    private run() {
+        on_exit done.dec();
+        while (True) {
+            AbstractPollOperation op = sock.startPollRecvFrom();
+            drive(op);
+            hash<auto> dgram = op.getOutput();
+            if (dgram.data == Stop) {
+                return;
+            }
+            binary query = dgram.data;
+            # the question: the labels of the name, its type and its class
+            int end = 12;
+            while (int len = query.substr(end, 1).toHex().toInt(16)) {
+                end += len + 1;
+            }
+            end += 5;
+            bool ipv4 = query.substr(end - 4, 2) == <0001>;
+            binary reply = query.substr(0, 2) + <81800001> + (ipv4 ? <00> + parse_hex_string(sprintf("%02x",
+                addrs.size())) : <0000>) + <00000000> + query.substr(12, end - 12);
+            if (ipv4) {
+                queries{query.substr(0, 2).toHex()} = True;
+                foreach binary addr in (addrs) {
+                    # the name of the question, type A, class IN, no time to live, four bytes
+                    reply += <c00c00010001000000000004> + addr;
+                }
+            }
+            drive(sock.startPollSendTo(dgram.address, dgram.port, reply));
+        }
+    }
+
+    private static drive(AbstractPollOperation op) {
+        while (!op.goalReached()) {
+            *hash<SocketPollInfo> info = op.continuePoll();
+            if (info) {
+                Socket::poll((info,), 3600s);
+            }
+        }
+    }
+}
+
+#! Tests which address the SSH server gets for a tunnel; an own sshd on a loopback address logs it
+class Ssh2TunnelAddressTest inherits QUnit::Test {
+    private {
+        TmpDir tmp();
+        string client_key;
+        string url;
+        *Process sshd;
+
+        const ReadTimeout = 30s;
+    }
+
+    constructor() : Test("SSH2 tunnel address", "1.0", \ARGV) {
+        addTestCase("the server gets the address that was checked", \checkedAddressTest());
+        addTestCase("the next checked address is used if the server cannot connect to one", \nextAddressTest());
+        addTestCase("a name with several addresses", \severalAddressesTest());
+        addTestCase("an address can be given as the destination", \literalAddressTest());
+        addTestCase("the server gets the name from code without a sandbox", \noSandboxTest());
+        addTestCase("the server gets no request for a denied destination", \deniedTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen") {
+            if (system(sprintf("command -v %s >/dev/null 2>&1", bin))) {
+                return;
+            }
+        }
+        client_key = tmp.path + "/client";
+        foreach string key in (client_key, tmp.path + "/host") {
+            assertEq(0, system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s", key)));
+        }
+        int port;
+        {
+            Socket s();
+            s.bind("127.0.0.1:0");
+            port = s.getSocketInfo().port;
+        }
+        File f();
+        f.open2(tmp.path + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("ListenAddress 127.0.0.1\nPort %d\nHostKey %s/host\nPidFile none\n"
+            "AuthorizedKeysFile %s/client.pub\nStrictModes no\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nAllowTcpForwarding yes\nLogLevel DEBUG\n", port, tmp.path, tmp.path));
+        f.close();
+        # with -D and -e, the server is this child process and logs to its standard error output
+        sshd = new Process("/usr/sbin/sshd", ("-D", "-e", "-f", tmp.path + "/sshd_config"));
+        readLog("Server listening on 127.0.0.1 port " + port);
+        url = sprintf("ssh2://%s@127.0.0.1:%d", getusername(), port);
+    }
+
+    globalTearDown() {
+        if (sshd) {
+            sshd.terminate();
+            sshd.wait();
+        }
+    }
+
+    checkedAddressTest() {
+        Counter done();
+        int port = startEcho(done);
+        assertEq("hello", run(allowed(), "localhost", port, "hello"));
+        done.waitForZero();
+        list<string> targets = getTargets(port);
+        assertGt(0, targets.size());
+        assertEq("127.0.0.1", targets.last(), "the address that the server connected to");
+        list<string> addrs = getAddresses("localhost");
+        foreach string target in (targets) {
+            assertTrue(inlist(target, addrs), target + " is an address of the name");
+        }
+    }
+
+    nextAddressTest() {
+        # no server listens on the port; each address is tried once
+        int port = getFreePort();
+        assertThrows("SSH2-ERROR", \run(), (allowed(), "localhost", port));
+        assertEq(getAddresses("localhost"), getTargets(port));
+    }
+
+    severalAddressesTest() {
+        if (PlatformOS != "Linux") {
+            testSkip("127.0.0.2 is a loopback address without configuration on Linux only");
+        }
+        if (!exists_function("dbg_cares_set_servers")) {
+            testSkip("name lookups can be answered by the test with a debug build of Qore only");
+        }
+        # no server listens on the first address, which is there twice
+        NameServer dns((<7f000002>, <7f000002>, <7f000001>));
+        on_exit dns.stop();
+        string old = call_function("dbg_cares_set_servers", dns.getServer());
+        on_exit call_function("dbg_cares_set_servers", old);
+        Counter done();
+        int port = startEcho(done);
+        assertEq("hello", run(allowed(), "tunnel.test.", port, "hello"));
+        done.waitForZero();
+        assertEq(1, dns.getQueries(), "the name is looked up once");
+        assertEq(("127.0.0.2", "127.0.0.1"), getTargets(port));
+    }
+
+    literalAddressTest() {
+        Counter done();
+        int port = startEcho(done);
+        assertEq("hello", run(allowed(), "127.0.0.1", port, "hello"));
+        done.waitForZero();
+        assertEq(("127.0.0.1",), getTargets(port));
+
+        port = getFreePort();
+        assertThrows("SSH2-ERROR", \run(), (allowed(), "::1", port));
+        assertEq(("::1",), getTargets(port));
+    }
+
+    noSandboxTest() {
+        Counter done();
+        int port = startEcho(done);
+        assertEq("hello", run(NOTHING, "localhost", port, "hello"));
+        done.waitForZero();
+        assertEq(("localhost",), getTargets(port));
+    }
+
+    deniedTest() {
+        SandboxManager sm = allowed();
+        sm.addNetworkDeniedIPRange("127.0.0.2/32");
+        int port = getFreePort();
+        assertThrows("NETWORK-ACCESS-DENIED", \run(), (sm, "127.0.0.2", port));
+        assertEq((), getTargets(port));
+    }
+
+    private SandboxManager allowed() {
+        SandboxManager sm();
+        sm.setFilesystemDefaultPolicy(allow: True);
+        sm.setNetworkDefaultPolicy(allow: True);
+        return sm;
+    }
+
+    private string run(*SandboxManager sm, string host, int port, *string send) {
+        if (!sshd) {
+            testSkip("sshd or ssh-keygen is not available");
+        }
+        Program p(PO_NEW_STYLE);
+        p.loadModule("ssh2");
+        p.parse(TunnelCode, "ssh2-tunnel-address");
+        if (sm) {
+            p.setSandboxManager(sm);
+        }
+        return p.callFunction("tunnel", url, client_key, host, port, send);
+    }
+
+    #! starts a server for one connection on 127.0.0.1 that returns the data that it gets, and returns its port
+    private int startEcho(Counter done) {
+        Socket s();
+        s.bind("127.0.0.1:0");
+        s.listen();
+        done.inc();
+        background sub () {
+            on_exit done.dec();
+            Socket c = s.accept(ReadTimeout);
+            c.send(c.recv(5, ReadTimeout));
+            c.shutdown();
+        }();
+        return s.getSocketInfo().port;
+    }
+
+    private static int getFreePort() {
+        Socket s();
+        s.bind("127.0.0.1:0");
+        return s.getSocketInfo().port;
+    }
+
+    #! the addresses of a name, in the order of the lookup
+    private static list<string> getAddresses(string name) {
+        list<string> l();
+        foreach hash<auto> h in (getaddrinfo(name)) {
+            if (!inlist(h.address, l)) {
+                push l, h.address;
+            }
+        }
+        return l;
+    }
+
+    #! returns the destinations with the given port that the server was asked for
+    /** The end of the SSH connection is logged after each request for a destination.
+    */
+    private list<string> getTargets(int port) {
+        list<string> rv();
+        string text = getTargetLog(port);
+        foreach string line in (text.split("\n")) {
+            if (*list<*string> l = (line =~ x/direct_tcpip: .*target (\S+) port (\d+)/)) {
+                if (l[1] == port.toString()) {
+                    push rv, l[0];
+                }
+            }
+        }
+        return rv;
+    }
+
+    #! reads the log up to a request of its own, so all earlier requests are in it
+    private string getTargetLog(int port) {
+        int mark = getFreePort();
+        try {
+            run(NOTHING, "127.0.0.1", mark);
+        } catch (hash<ExceptionInfo> ex) {
+            if (ex.err != "SSH2-ERROR") {
+                rethrow;
+            }
+        }
+        return readLog("target 127.0.0.1 port " + mark);
+    }
+
+    private string readLog(string end) {
+        string rv = "";
+        while (rv.find(end) < 0) {
+            *string data = sshd.readStderr(4096, ReadTimeout);
+            if (!data.val()) {
+                throw "TEST-ERROR", sprintf("no %y in the server's log: %s", end, rv);
+            }
+            rv += data;
+        }
+        return rv;
+    }
+}

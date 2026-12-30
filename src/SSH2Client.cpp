@@ -26,6 +26,7 @@
 #include "SSH2Channel.h"
 #include "SSH2Listener.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <map>
@@ -223,12 +224,15 @@ static int ssh2_check_unix_socket_access(const char* path, bool check_fs, Except
 
 //! checks that the caller's sandbox allows a connection to the destination of a TCP tunnel
 /** The SSH server makes the connection, so it can reach destinations that the caller could not connect to; as with
-    a connection through a proxy, the sandbox must allow the destination as well as the server.  The server resolves
-    the host name itself, so every address that the name resolves to must be allowed.
+    a connection through a proxy, the sandbox must allow the destination as well as the server.  Every address that
+    the host name resolves to must be allowed, and the server gets these addresses.
+
+    @param addrs returns the checked addresses in the order of the lookup; empty if there is no sandbox
 
     @return 0 if allowed, -1 if denied or if the destination cannot be checked (an exception is raised)
 */
-static int ssh2_check_tunnel_destination(const char* host, int port, ExceptionSink* xsink) {
+static int ssh2_check_tunnel_destination(const char* host, int port, std::vector<std::string>& addrs,
+        ExceptionSink* xsink) {
     QoreSandboxManagerHelper smh(QoreSandboxManagerHelper::Policy);
     if (!smh) {
         return 0;
@@ -247,6 +251,16 @@ static int ssh2_check_tunnel_destination(const char* host, int port, ExceptionSi
     for (struct addrinfo* p = list; p; p = p->ai_next) {
         if (!smh->checkNetworkAccess(host, p->ai_addr, p->ai_addrlen, QSEC_NET_TCP, xsink)) {
             return -1;
+        }
+        char addr[NI_MAXHOST];
+        int rc = getnameinfo(p->ai_addr, p->ai_addrlen, addr, sizeof(addr), nullptr, 0, NI_NUMERICHOST);
+        if (rc) {
+            xsink->raiseException("NETWORK-ACCESS-DENIED", "cannot check the destination '%s' of the SSH tunnel "
+                "against the sandbox: %s", host, gai_strerror(rc));
+            return -1;
+        }
+        if (std::find(addrs.begin(), addrs.end(), addr) == addrs.end()) {
+            addrs.push_back(addr);
         }
     }
     return 0;
@@ -2932,7 +2946,8 @@ QoreObject *SSH2Client::openDirectTcpipChannel(ExceptionSink *xsink, const char 
     static const char *SSH2CLIENT_OPENDIRECTTCPIPCHANNEL_ERROR = "SSH2CLIENT-OPENDIRECTTCPIPCHANNEL-ERROR";
 
     // checked before the lock is taken, as the host name may be resolved
-    if (ssh2_check_tunnel_destination(host, port, xsink)) {
+    std::vector<std::string> addrs;
+    if (ssh2_check_tunnel_destination(host, port, addrs, xsink)) {
         return nullptr;
     }
 
@@ -2945,6 +2960,12 @@ QoreObject *SSH2Client::openDirectTcpipChannel(ExceptionSink *xsink, const char 
 
     BlockingHelper bh(this);
 
+    // the server tries the addresses of a name one after the other; so does this loop with the checked addresses
+    size_t next_addr = 0;
+    if (!addrs.empty()) {
+        host = addrs[next_addr++].c_str();
+    }
+
     LIBSSH2_CHANNEL *channel;
     while (true) {
         channel = libssh2_channel_direct_tcpip_ex(ssh_session, host, port, shost, sport);
@@ -2952,6 +2973,11 @@ QoreObject *SSH2Client::openDirectTcpipChannel(ExceptionSink *xsink, const char 
             if (libssh2_session_last_error(ssh_session, 0, 0, 0) == LIBSSH2_ERROR_EAGAIN) {
                 if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, SSH2CLIENT_OPENDIRECTTCPIPCHANNEL_ERROR, "SSH2Client::openDirectTcpipChannel", timeout_ms))
                     return nullptr;
+                continue;
+            }
+            if (next_addr < addrs.size()
+                    && libssh2_session_last_errno(ssh_session) == LIBSSH2_ERROR_CHANNEL_FAILURE) {
+                host = addrs[next_addr++].c_str();
                 continue;
             }
             doSessionErrUnlocked(xsink);
