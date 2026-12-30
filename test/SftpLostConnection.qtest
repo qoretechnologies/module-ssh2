@@ -92,6 +92,9 @@ class SftpLostConnectionTest inherits QUnit::Test {
         #! the state directory of the server
         string state;
 
+        #! a command for a session that stops its sshd until resume("frozen"), or until the connection is gone
+        string freeze;
+
         #! the reason why the server cannot be started, if any
         *string skip_reason;
 
@@ -159,6 +162,9 @@ class SftpLostConnectionTest inherits QUnit::Test {
             "Subsystem sftp %s %s/stated-size/fake_sftp_server.py %s\n", d, d, get_python(), script_dir, state));
         f.close();
         string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        # the FIFO is open before sshd stops, so that the byte of resume() waits for the command
+        freeze = sprintf("exec 3<> %s/resume; kill -STOP $PPID; exec %s %s/stated-size/fake_sftp_server.py %s freeze",
+            state, get_python(), script_dir, state);
         relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
             d + "/sshd_config"));
         string line = "";
@@ -344,8 +350,7 @@ class SftpLostConnectionTest inherits QUnit::Test {
         sc.connect(30s);
         SSH2Channel chan = sc.openSessionChannel(30s);
         # the command stops the sshd that started it
-        chan.exec(sprintf("echo started; kill -STOP $PPID; head -c 1 %s/resume > /dev/null; kill -CONT $PPID",
-            state));
+        chan.exec("echo started; " + freeze);
         date start = now_us();
         *hash<ExceptionInfo> ex;
         try {
@@ -372,7 +377,7 @@ class SftpLostConnectionTest inherits QUnit::Test {
         on_exit sc.disconnect();
         sc.connect(30s);
         SSH2Channel chan = sc.openSessionChannel(30s);
-        chan.exec(sprintf("kill -STOP $PPID; head -c 1 %s/resume > /dev/null; kill -CONT $PPID", state));
+        chan.exec(freeze);
         # the read ends with its timeout, and the connection stays
         assertThrows("SSH2CHANNEL-TIMEOUT", \chan.readBlock(), (10, 0, Timeout));
         Queue done();
@@ -477,7 +482,7 @@ class SftpLostConnectionTest inherits QUnit::Test {
             on_exit sc.disconnect();
             sc.connect(30s);
             SSH2Channel chan = sc.openSessionChannel(30s);
-            chan.exec(sprintf("kill -STOP $PPID; head -c 1 %s/resume > /dev/null; kill -CONT $PPID", state));
+            chan.exec(freeze);
             assertThrows("SSH2CHANNEL-TIMEOUT", \chan.readBlock(), (10, 0, Timeout));
             date start = now_us();
             sc.connect(ConnectTimeout);
@@ -667,8 +672,8 @@ class SftpLostConnectionTest inherits QUnit::Test {
     }
 
     #! Returns the result of a call in another thread; ends the test if the call does not end
-    /** A call that does not end keeps the client locked: every other use of the client, also its destruction, would wait
-        for it without a limit, and the test would never say what happened
+    /** A call that does not end keeps the client locked: every other use of the client, also its destruction, would
+        wait for it without a limit, and the test would never say what happened
     */
     private string getResult(Queue result, string what) {
         try {

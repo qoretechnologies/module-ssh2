@@ -30,7 +30,11 @@ which it happens, ex: "silent 12" for the first SSH_FXP_READDIR:
 With "-after" at its end, ex: "frozen-after", the connection is lost after the request has been answered,
 when the test has written a byte to the FIFO "go".
 A third word "tell" lets the server write a byte to the FIFO "arrived" when the connection is lost.
-A server that is silent or frozen waits for a byte in the FIFO "resume" (two minutes at most) and ends.
+A server that is silent or frozen waits for a byte in the FIFO "resume" and ends; it also ends when its connection
+is gone, as after the end of the test, and after two minutes.
+
+With the second argument "freeze" it is no server, but a command that a client runs: it stops sshd until the test has
+written a byte to the FIFO "resume"; the end of the wait is the same.
 """
 import os
 import re
@@ -151,13 +155,28 @@ def find_sshd():
 
 
 def wait_for(name):
-    """Waits for a byte in a FIFO of the state directory, two minutes at most."""
+    """Waits for a byte in a FIFO of the state directory; see wait_for_byte()."""
     wait_for_byte(os.open(os.path.join(state, name), os.O_RDWR))
 
 
 def wait_for_byte(fifo):
-    if select.select([fifo], [], [], 120)[0]:
+    """Waits for a byte in a FIFO, until the connection is gone (sshd has ended), or for two minutes."""
+    poll = select.poll()
+    poll.register(fifo, select.POLLIN)
+    # only the end of the connection counts, not a further request
+    poll.register(inp.fileno(), 0)
+    if any(fd == fifo for fd, _ in poll.poll(120000)):
         os.read(fifo, 1)
+
+
+def freeze():
+    sshd = find_sshd()
+    fifo = os.open(os.path.join(state, "resume"), os.O_RDWR)
+    os.kill(sshd, signal.SIGSTOP)
+    try:
+        wait_for_byte(fifo)
+    finally:
+        os.kill(sshd, signal.SIGCONT)
 
 
 def lose_connection(ptype, answered):
@@ -197,6 +216,10 @@ def lose_connection(ptype, answered):
         os.close(arrived)
     os.close(fifo)
 
+
+if sys.argv[2:] == ["freeze"]:
+    freeze()
+    sys.exit(0)
 
 ptype = 0
 while True:
