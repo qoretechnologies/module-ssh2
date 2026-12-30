@@ -1,0 +1,56 @@
+#!/usr/bin/env qore
+# Copyright 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../../qlib"
+%requires ssh2 >= 2.3
+%requires QUnit
+%exec-class ChannelTest
+
+enum ChannelText {
+    Short = "ab",
+    Long = "a text of more than a few characters",
+}
+
+class ChannelTest inherits QUnit::Test {
+    private {
+        const Timeout = 30s;
+    }
+    constructor() : Test("SSH channels", "1.0", \ARGV) {
+        addTestCase("values written to a channel", \writeValues());
+        set_return_value(main());
+    }
+    private SSH2Client client() {
+        SSH2Client c(ENV.EXCHANGE_URI);
+        c.setKnownHostsFile(ENV.EXCHANGE_ROOT + "/known_hosts");
+        c.setHostKeyPolicy(Ssh2HostKeyPolicy::Reject);
+        c.setUseAgent(False);
+        c.setKeys(ENV.EXCHANGE_ROOT + "/client");
+        c.connect(Timeout);
+        return c;
+    }
+    private writeValues() {
+        SSH2Client c = client();
+        SSH2Channel chan = c.openSessionChannel(Timeout);
+        chan.exec("cat", Timeout);
+        # each value is written alone, and the server sends it back
+        list<list<auto>> values = (
+            ("a", <61>), ("ab", <6162>), ("abcdefg", <61626364656667>), (ChannelText::Short, <6162>),
+            (ChannelText::Long, binary("a text of more than a few characters")),
+            (strmul("text", 1000), binary(strmul("text", 1000))), (<00ff>, <00ff>),
+        );
+        foreach list<auto> i in (values) {
+            chan.write(i[0], 0, Timeout);
+            assertEq(i[1], chan.readBinaryBlock(i[1].size(), 0, Timeout), sprintf("value %d", $#));
+        }
+        # nothing is sent for an empty value
+        chan.write("", 0, Timeout);
+        # a string is sent in the encoding of the channel
+        chan.setEncoding("ISO-8859-1");
+        chan.write(<c3a4>.toString("UTF-8"), 0, Timeout);
+        assertEq(<e4>, chan.readBinaryBlock(1, 0, Timeout));
+        assertThrows("SSH2CHANNEL-WRITE-ERROR", "non-negative", \chan.write(), ("ab", -1, Timeout));
+        chan.sendEof(Timeout);
+        chan.close(Timeout);
+    }
+}
