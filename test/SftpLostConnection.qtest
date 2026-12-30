@@ -546,6 +546,22 @@ class SftpLostConnectionTest inherits QUnit::Test {
         foreach hash<auto> i in (calls.pairIterator()) {
             assertThrows("SSH2-POLL-IN-PROGRESS", i.key + "\\(\\)", i.value, NOTHING, i.key);
         }
+        # an exchange reports the error in its receipt
+        hash<SftpExchangeSpec> spec = <SftpExchangeSpec>{
+            "profile": "openssh-posix",
+            "remote_path": "/x",
+            "length": 4,
+            "sha256": <01020304>.toSHA256(),
+            "staging_dir": "/stage",
+            "collision_policy": "replace",
+        };
+        hash<string, SftpExchangeReceipt> receipts = {
+            "publishVerified": sc.publishVerified(new BinaryInputStream(<01020304>), spec, Timeout),
+            "acquireVerified": sc.acquireVerified(spec, local, Timeout),
+        };
+        foreach hash<auto> i in (receipts.pairIterator()) {
+            assertEq(("failed", "SSH2-POLL-IN-PROGRESS"), (i.value.outcome, i.value.error), i.key);
+        }
         assertFalse(is_file(local), "no local file is created");
         # these two answer from what is known
         assertTrue(sc.isAlive(Timeout));
