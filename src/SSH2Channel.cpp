@@ -741,6 +741,11 @@ int SSH2Channel::requestAuthAgent(ExceptionSink* xsink, int timeout_ms) {
     if (check_open(xsink)) {
         return -1;
     }
+    if (!parent->process_login) {
+        xsink->raiseException("PERMISSION-DENIED", "SSH agent forwarding is not allowed when process login is "
+            "disabled");
+        return -1;
+    }
 
     BlockingHelper bh(parent);
 

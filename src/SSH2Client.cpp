@@ -832,8 +832,9 @@ void SSH2Client::setKnownHostsIntern() {
 
     // SSH2_KH_DEFAULT_AUTO: the local OS user's ~/.ssh/known_hosts
 #ifdef HAVE_PWD_H
-    // do not access the filesystem to find the known_hosts file if filesystem access is not allowed
-    if (getProgram()->getParseOptions() & PO_NO_FILESYSTEM) {
+    // do not access the filesystem or the process user's home directory if filesystem access is not allowed
+    // or if the caller is sandboxed (the process user's ~/.ssh/known_hosts belongs to the host user)
+    if ((getProgram()->getParseOptions() & PO_NO_FILESYSTEM) || !ssh2_caller_may_use_process_login()) {
         return;
     }
 
