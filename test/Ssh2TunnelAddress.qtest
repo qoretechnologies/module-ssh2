@@ -222,6 +222,13 @@ class Ssh2TunnelAddressTest inherits QUnit::Test {
         port = getFreePort();
         assertThrows("SSH2-ERROR", \run(), (allowed(), "::1", port));
         assertEq(("::1",), getTargets(port));
+
+        # a scope is one of the server: the server gets no address with a scope of this host
+        foreach string addr in ("fe80::1%1", "fe80::1%lo") {
+            port = getFreePort();
+            assertThrows("QOREADDRINFO-GETINFO-ERROR", \run(), (allowed(), addr, port));
+            assertEq((), getTargets(port));
+        }
     }
 
     noSandboxTest() {
