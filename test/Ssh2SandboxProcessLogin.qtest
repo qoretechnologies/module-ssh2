@@ -140,6 +140,10 @@ string sub connect_conn_host_key(string url, hash<auto> opts) {
     }
 }
 
+SSH2Client sub make_client(string url) {
+    return new SSH2Client(url);
+}
+
 *string sub get_conn_known_hosts(AbstractSsh2Connection conn) {
     return conn.get(False).getKnownHostsFile();
 }
@@ -546,6 +550,30 @@ class Ssh2SandboxProcessLoginTest inherits QUnit::Test {
         *string restored_kh = p.callFunction("get_conn_known_hosts", host_conn);
         assertTrue(restored_kh.val() && restored_kh.endsWith("/.ssh/known_hosts"),
             "host setProcessLogin(True) restores automatic ~/.ssh/known_hosts for lent connection");
+
+        #    - if there is no file to restore, as for a user without a home directory (here the default is disabled
+        #      after the client is made), the session policy is still refused after the host allows the login
+        {
+            on_exit SSH2Base::setDefaultKnownHostsFile(NOTHING);
+            SSH2Client sc = p.callFunction("make_client", conn_url);
+            assertNothing(sc.getKnownHostsFile(), "client of sandboxed code has no known_hosts file");
+            SSH2Base::setDefaultKnownHostsFile("");
+            # the client has the sandbox of its creator, so its own method is refused also when the host calls it
+            assertThrows("PERMISSION-DENIED", \sc.setProcessLogin(), True);
+            SSH2Base::allowProcessLogin(sc);
+            assertTrue(sc.getProcessLogin(), "the host allows the process login for a client of sandboxed code");
+            assertNothing(sc.getKnownHostsFile(), "no known_hosts file to restore");
+            sc.setHostKeyPolicy(SSH2_HOSTKEY_TOFU_SESSION);
+            assertThrows("SSH2-HOSTKEY-ERROR", "setKnownHostsFile\\(\\)", sub () {
+                on_success sc.disconnect();
+                sc.connect(5s);
+            });
+            # an empty path set on purpose allows it
+            sc.setKnownHostsFile("");
+            sc.connect(5s);
+            on_exit sc.disconnect();
+            assertEq("agent", sc.getAuthenticatedWith(), "TOFU_SESSION accepted after setKnownHostsFile(\"\")");
+        }
 
         # 2. Unknown key under SSH2_HOSTKEY_REJECT with an empty explicit known_hosts file is refused
         string test_kh = tmp.path + "/sandbox_kh";

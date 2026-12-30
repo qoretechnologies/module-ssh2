@@ -13,9 +13,12 @@
       When the automatic <tt>~/.ssh/known_hosts</tt> file is omitted for a sandboxed client, host key verification
       refuses both \c SSH2_HOSTKEY_TOFU and \c SSH2_HOSTKEY_TOFU_SESSION with \c SSH2-HOSTKEY-ERROR until the caller
       configures a file with @ref Qore::SSH2::SSH2Base::setKnownHostsFile() "setKnownHostsFile()" (or explicitly passes
-      \c "" to opt into session-only trust without a file), a host key store, or an expected host key; calling
-      @ref Qore::SSH2::SSH2Base::setProcessLogin() "setProcessLogin(True)" from trusted host code (or on a host-owned
-      connection object) restores the automatic <tt>~/.ssh/known_hosts</tt> file as well.
+      \c "" to opt into session-only trust without a file), a host key store, or an expected host key; trusted host
+      code that allows the login with @ref Qore::SSH2::SSH2Base::allowProcessLogin() "SSH2Base::allowProcessLogin()"
+      for the client (or with \c setProcessLogin(True) on its own connection object) restores the automatic
+      <tt>~/.ssh/known_hosts</tt> file as well.
+      A client that sandboxed code creates from a connection object lent to it has neither the process login nor that
+      file until the host calls \c setProcessLogin(True) on the connection.
       Clients created by unsandboxed host code and lent to sandboxed code keep their process login, and explicit
       credentials (password, in-memory key data, explicitly named key files allowed by policy, or client identity
       providers) continue to work.
