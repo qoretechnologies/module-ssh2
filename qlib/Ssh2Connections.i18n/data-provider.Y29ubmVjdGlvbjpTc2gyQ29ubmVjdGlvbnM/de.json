@@ -48,8 +48,8 @@
           "message": "SHA256-Fingerabdruck des Hostschlüssels des Servers"
         },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.desc": {
-          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default)",
-          "message": "Pfad zu einer OpenSSH known_hosts-Datei zur Hostschlüsselüberprüfung; Umgebungsvariablen können im Pfad mit '$' präfixiert werden; bei leerer Zeichenkette ist keine known_hosts-Datei konfiguriert; wenn nicht gesetzt, gilt der Standardwert des ssh2-Moduls (normalerweise die Datei ~/.ssh/known_hosts des lokalen Benutzers, sofern die umgebende Anwendung den Standardwert nicht geändert oder deaktiviert hat)"
+          "source": "A path to an OpenSSH known_hosts file for host key verification; environment variables can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is configured; if not set, the ssh2 module default applies (normally the local user's ~/.ssh/known_hosts file, unless the embedding application has changed or disabled the module default; code in a sandbox gets no file by default)",
+          "message": "Pfad zu einer OpenSSH known_hosts-Datei zur Hostschlüsselüberprüfung; Umgebungsvariablen können im Pfad mit '$' präfixiert werden; bei leerer Zeichenkette ist keine known_hosts-Datei konfiguriert; wenn nicht gesetzt, gilt der Standardwert des ssh2-Moduls (normalerweise die Datei ~/.ssh/known_hosts des lokalen Benutzers, sofern die umgebende Anwendung den Standardwert nicht geändert oder deaktiviert hat; Code in einer Sandbox erhält standardmäßig keine Datei)"
         },
         "connection.U3NoMkNvbm5lY3Rpb25z.scheme.U3NoMkNsaWVudENvbm5lY3Rpb24.option.a25vd25faG9zdHM.display_name": {
           "source": "Known hosts file",

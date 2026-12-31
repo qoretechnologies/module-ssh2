@@ -26,6 +26,8 @@
 #include "SSH2Channel.h"
 #include "ssh2-module.h"
 
+#include <optional>
+
 //! SSH2 exit signal info hash
 /** @since ssh2 2.0
 */
@@ -74,7 +76,8 @@ SSH2Channel::destructor() {
 
     @param name the environment variable to set
     @param value the value to set
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-SETENV-ERROR libssh2 reported an error on the channel
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -96,7 +99,8 @@ nothing SSH2Channel::setenv(string name, string value, timeout timeout = -1) [fl
     @param height height of the pty in characters
     @param width_px width of the pty in pixels
     @param height_px height of the pty in pixels
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-REQUESTPTY-ERROR negative terminal or pixel width, height passed
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -131,7 +135,8 @@ nothing SSH2Channel::requestPty(string terminal = "vanilla", string modes = "", 
 /** @par Example:
     @code{.py} chan.shell(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-SHELL-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -159,7 +164,8 @@ bool SSH2Channel::eof() {
 /** @par Example:
     @code{.py} chan.sendEof(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-SENDEOF-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -174,7 +180,8 @@ nothing SSH2Channel::sendEof(timeout timeout = -1) [flags=NAMED_ARGS] {
 /** @par Example:
     @code{.py} chan.waitEof(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-WAITEOF-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -192,7 +199,8 @@ nothing SSH2Channel::waitEof(timeout timeout = -1) [flags=NAMED_ARGS] {
     use SSH2Channel::read() to read the output
 
     @param command the command to run
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-EXEC-ERROR libssh2 reported an error on the channel while waiting for confirmation from the server
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -209,7 +217,8 @@ nothing SSH2Channel::exec(string command, timeout timeout = -1) [flags=NAMED_ARG
 
     use SSH2Channel::read() to read the output
     @param command the command to run as a subsystem
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-SUBSYSTEM-ERROR libssh2 reported an error on the channel while waiting for confirmation from the server
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -225,7 +234,8 @@ nothing SSH2Channel::subsystem(string command, timeout timeout = -1) [flags=NAME
     @code{.py} string str = chan.read(0, 30s); @endcode
 
     @param stream_id the stream ID to read (0 is the default, meaning \c stdin, 1 is for \c stderr
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-READ-ERROR expecting non-negative integer for stream id as optional first argument to SSH2Channel::read(); use 0 for stdin, 1 for stderr; libssh2 reported an error on the channel while waiting for data from the server
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -245,7 +255,8 @@ string SSH2Channel::read(softint stream_id = 0, timeout timeout = 10000) [flags=
     @code{.py} string str = chan.read(0, 30s); @endcode
 
     @param stream_id the stream ID to read (0 is the default, meaning \c stdin, 1 is for \c stderr
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-READBINARY-ERROR expecting non-negative integer for stream id as optional first argument to SSH2Channel::read(); use 0 for stdin, 1 for stderr; libssh2 reported an error on the channel while waiting for data from the server
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -266,7 +277,8 @@ binary SSH2Channel::readBinary(softint stream_id = 0, timeout timeout = 10000) [
 
     @param size the maximum size of the block of data to read in bytes
     @param stream_id the stream ID to read (0 is the default, meaning \c stdin, 1 is for \c stderr
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return a string representing the block read; note that if a multibyte character encoding is being read and the end of the block lands in the middle of a character, then the string returned (or the next string read) could have invalid bytes if an attempt is made to use the string as-is
 
@@ -295,7 +307,8 @@ string SSH2Channel::readBlock(softint size, softint stream_id = 0, timeout timeo
 
     @param size the maximum size of the block of data to read in bytes
     @param stream_id the stream ID to read (0 is the default, meaning \c stdin, 1 is for \c stderr
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return a binary object of data representing the block read
 
@@ -323,7 +336,8 @@ binary SSH2Channel::readBinaryBlock(softint size, softint stream_id = 0, timeout
 
     @param data the data to write; must be either a string or binary
     @param stream_id the stream ID to write (0 is the default, 1 is for \c stderr)
-    @param timeout_ms an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout_ms an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-WRITE-ERROR invalid stream ID; libssh2 reported an error on the channel while waiting for a response from the server
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -335,12 +349,15 @@ nothing SSH2Channel::write(data data, softint stream_id = 0, timeout timeout_ms 
    const void *buf = 0;
    qore_size_t buflen;
 
-   qore_type_t t = data.getType();
+   // a member of an enumeration is written as its value
+   const QoreValue value = data.isEnum() ? data.getEnumBaseValue() : data;
 
+   // holds the string until it has been written: tmp can refer to it
+   std::optional<QoreStringNodeValueHelper> str;
    TempEncodingHelper tmp;
-   if (t == NT_STRING) {
-      QoreStringNodeValueHelper str(data);
-      tmp.set(*str, c->getEncoding(), xsink);
+   if (value.getType() == NT_STRING) {
+      str.emplace(value);
+      tmp.set(**str, c->getEncoding(), xsink);
       if (*xsink)
 	 return 0;
 
@@ -348,7 +365,7 @@ nothing SSH2Channel::write(data data, softint stream_id = 0, timeout timeout_ms 
       buflen = tmp->strlen();
    }
    else {
-      const BinaryNode *b = data.get<const BinaryNode>();
+      const BinaryNode *b = value.get<const BinaryNode>();
       buf = b->getPtr();
       buflen = b->size();
    }
@@ -369,7 +386,8 @@ nothing SSH2Channel::write(data data, softint stream_id = 0, timeout timeout_ms 
 /** @par Example:
     @code{.py} chan.close(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-CLOSE-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -384,7 +402,8 @@ nothing SSH2Channel::close(timeout timeout = -1) [flags=NAMED_ARGS] {
 /** @par Example:
     @code{.py} chan.waitClosed(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-WAITCLOSED-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -417,7 +436,8 @@ int SSH2Channel::getExitStatus() {
     @param single_connection set to True to forward only a single connection on the channel
     @param auth_proto the authorization protocol to use
     @param auth_cookie the authorization cookie to use
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-REQUESTX11FORWARDING-ERROR invalid stream ID; libssh2 reported an error on the channel while waiting for data from the server
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -452,7 +472,8 @@ string SSH2Channel::getEncoding() [flags=CONSTANT] {
 /** @par Example:
     @code{.py} chan.extendedDataNormal(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-EXTENDEDDATANORMAL-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -467,7 +488,8 @@ nothing SSH2Channel::extendedDataNormal(timeout timeout = -1) [flags=NAMED_ARGS]
 /** @par Example:
     @code{.py} chan.extendedDataMerge(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-EXTENDEDDATAMERGE-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -482,7 +504,8 @@ nothing SSH2Channel::extendedDataMerge(timeout timeout = -1) [flags=NAMED_ARGS] 
 /** @par Example:
     @code{.py} chan.extendedDataIgnore(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds); a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-EXTENDEDDATAIGNORE-ERROR server returned an error while waiting for a response
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -501,7 +524,8 @@ nothing SSH2Channel::extendedDataIgnore(timeout timeout = -1) [flags=NAMED_ARGS]
     @param height height of the pty in characters
     @param width_px width of the pty in pixels
     @param height_px height of the pty in pixels
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-REQUESTPTYSIZE-ERROR negative terminal or pixel width, height passed; server returned an error
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -553,7 +577,8 @@ hash<Ssh2ExitSignalInfo> SSH2Channel::getExitSignal() [flags=RET_VALUE_ONLY] {
     @code{.py} chan.sendSignal("TERM"); @endcode
 
     @param signal_name the name of the signal to send (e.g. "TERM", "KILL", "INT", "HUP")
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-SENDSIGNAL-ERROR server returned an error
     @throw SSH2CHANNEL-ERROR the channel has been closed
@@ -577,10 +602,14 @@ nothing SSH2Channel::sendSignal(string signal_name, timeout timeout = -1) [flags
 
     Requests that the remote server forward SSH agent requests back to the client.
     This must be called after the channel is opened but before requesting a shell or executing a command.
+    The agent is that of the user running the process, so the client must be allowed to log in as this user; see
+    @ref SSH2Base::setProcessLogin().
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value; a negative value means do not time out;
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CHANNEL-REQUESTAUTHAGENT-ERROR server returned an error
+    @throw PERMISSION-DENIED the client may not log in as the user running the process
     @throw SSH2CHANNEL-ERROR the channel has been closed
     @throw SSH2CHANNEL-TIMEOUT timeout communicating on channel
     @throw SSH2-ERROR socket error sending data; timeout on socket; invalid SSH2 protocol response

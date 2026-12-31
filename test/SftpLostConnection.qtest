@@ -1,0 +1,760 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# test-platform: macos - SFTP over a loopback sshd started per connection by a relay, whose connection is lost
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.2
+
+%try-module process
+%define NoProcess
+%endtry
+
+%requires Util
+%requires FsUtil
+%requires QUnit
+
+%exec-class SftpLostConnectionTest
+
+#! An output stream that calls a closure for each block
+class CallbackStream inherits OutputStream {
+    private {
+        code cb;
+    }
+
+    constructor(code cb) {
+        self.cb = cb;
+    }
+
+    write(binary data) {
+        cb();
+    }
+
+    close() {
+    }
+}
+
+#! A call returns in the time that it was given when the server does not answer any more
+/** The server is the one of SftpStatedSize.qtest (test/stated-size/); its file "lost" says at which request the
+    connection is lost and how.  A call that closes the connection must not wait for the server again: it returned
+    after two or three times its timeout, and after at least a minute with a short one.
+*/
+class SftpLostConnectionTest inherits QUnit::Test {
+    private {
+        #! the timeout of the calls
+        const Timeout = 3s;
+
+        #! a call that waits for the server a second time takes at least 6 seconds
+        const Limit = 5500ms;
+
+        #! a call that notices the end of the server does not wait for its timeout
+        const NoWait = 2500ms;
+
+        #! the errors by the way in which the connection is lost
+        const Errors = {
+            "frozen": "timeout after 3000ms",
+            "silent": "timeout after 3000ms",
+            "closed": "libssh2 returned error|ssh2 error",
+            "exit": "closed the SFTP channel",
+        };
+
+        #! the requests by number
+        const Init = 1;
+        const Open = 3;
+        const Close = 4;
+        const Read = 5;
+        const Write = 6;
+        const SetStat = 9;
+        const OpenDir = 11;
+        const ReadDir = 12;
+        const Remove = 13;
+        const MkDir = 14;
+        const RealPath = 16;
+        const Stat = 17;
+        const Rename = 18;
+
+        #! the directory of the server's keys and configuration
+        TmpDir dir;
+
+%ifndef NoProcess
+        #! the relay that starts sshd for each connection
+        *Process relay;
+%endif
+
+        #! the URL of the server
+        string url;
+
+        #! the client's options
+        hash<auto> client_opts;
+
+        #! the state directory of the server
+        string state;
+
+        #! a command for a session that stops its sshd until resume("frozen"), or until the connection is gone
+        string freeze;
+
+        #! the reason why the server cannot be started, if any
+        *string skip_reason;
+
+        #! the process-wide default known_hosts file, which the test restores
+        *string default_known_hosts;
+    }
+
+    constructor() : QUnit::Test("SftpLostConnection", "1.0", \ARGV) {
+        dir = new TmpDir("sftp-lost-connection-");
+        # no client uses the user's known_hosts file: the test's server listens on a new port each time, and only
+        # its expected host key is checked
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile("");
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+        addTestCase("nothing is answered any more", \frozenTest());
+        addTestCase("the SFTP server does not answer any more", \silentTest());
+        addTestCase("the connection is closed by the server", \closedTest());
+        addTestCase("the SFTP server ends and the SSH connection stays", \exitTest());
+        addTestCase("the connection is lost while a client connects", \connectTest());
+        addTestCase("the connection is lost while a command runs", \execTest());
+        addTestCase("a channel of a lost connection is closed", \channelCloseTest());
+        addTestCase("a server that accepts a connection and sends nothing", \unansweredHandshakeTest());
+        addTestCase("a disconnect of a lost connection", \disconnectTest());
+        addTestCase("a disconnect of a connection that was lost before", \idleDisconnectTest());
+        addTestCase("the server ended the connection before the call", \idleEndTest());
+        addTestCase("a new connection takes the place of a lost one", \reconnectTest());
+        addTestCase("another call during a poll operation", \pollTest());
+        addTestCase("isAlive() during a poll operation", \pollAliveTest());
+        addTestCase("a poll operation makes a new connection", \pollReconnectTest());
+        addTestCase("the server ends the SFTP service during a poll operation", \pollEndTest());
+        addTestCase("a call that waits is cancelled", \cancelTest());
+        addTestCase("a server that answers slowly is not cut off", \slowTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+%ifdef NoProcess
+        skip_reason = "the process module is not available";
+%else
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen", "python3") {
+            if (system("command -v " + bin + " >/dev/null 2>&1")) {
+                skip_reason = sprintf("%s is not available", bin);
+                return;
+            }
+        }
+        string d = dir.path;
+        state = d + "/state";
+        mkdir(state);
+        if (system(sprintf("cd %s && mkfifo resume arrived go", state))) {
+            throw "TEST-ERROR", "mkfifo failed";
+        }
+        setState("listing", "10-10-a\n10-10-b\n");
+        # sshd does not run in the current directory: the paths it gets are absolute
+        string script_dir = normalize_dir(get_script_dir());
+        foreach string key in ("hk", "ck") {
+            if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s/%s", d, key))) {
+                throw "TEST-ERROR", "ssh-keygen failed";
+            }
+        }
+        copy_file(d + "/ck.pub", d + "/authorized_keys");
+        File f();
+        f.open2(d + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("HostKey %s/hk\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\nLogLevel ERROR\n"
+            "Subsystem sftp %s %s/stated-size/fake_sftp_server.py %s\n", d, d, get_python(), script_dir, state));
+        f.close();
+        string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        # the FIFO is open before sshd stops, so that the byte of resume() waits for the command
+        freeze = sprintf("exec 3<> %s/resume; kill -STOP $PPID; exec %s %s/stated-size/fake_sftp_server.py %s freeze",
+            state, get_python(), script_dir, state);
+        relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
+            d + "/sshd_config"));
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = relay.readStdout(64, 30s);
+            if (!exists s) {
+                throw "TEST-ERROR", sprintf("the relay did not start: %s", relay.readStderr(4096, 0) ?? "");
+            }
+            line += s;
+        }
+        url = sprintf("sftp://%s@127.0.0.1:%d", getusername(), int(trim(line)));
+        client_opts = {
+            "keyfile": d + "/ck",
+            "expected_host_key": fp,
+            "use_agent": False,
+        };
+%endif
+    }
+
+    globalTearDown() {
+%ifndef NoProcess
+        if (relay) {
+            if (relay.running()) {
+                relay.terminate();
+            }
+            relay.wait();
+        }
+%endif
+    }
+
+    private SFTPClient getClient() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        SFTPClient sc(url);
+        sc.setKeys(client_opts.keyfile, client_opts.keyfile + ".pub");
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        return sc;
+    }
+
+    private SSH2Client getSshClient() {
+        if (skip_reason) {
+            testSkip(skip_reason);
+        }
+        SSH2Client sc(replace(url, "sftp://", "ssh://"));
+        sc.setKeys(client_opts.keyfile, client_opts.keyfile + ".pub");
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        return sc;
+    }
+
+    #! Writes a file of the server's state
+    private setState(string name, string text) {
+        File f();
+        f.open2(state + "/" + name, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(text);
+    }
+
+    #! Returns a client that is connected to a server that will lose its connection
+    private SFTPClient getLosingClient(string how, int request) {
+        SFTPClient sc = getClient();
+        setState("lost", "");
+        sc.connect(30s);
+        setState("lost", sprintf("%s %d\n", how, request));
+        return sc;
+    }
+
+    #! The client's connection answers and is lost afterwards; returns when it is lost
+    private loseIdleConnection(SFTPClient sc, string how) {
+        # both FIFOs are open here all the time, so that no byte is lost when the server ends
+        File go();
+        go.open2(state + "/go", O_RDWR);
+        File arrived();
+        arrived.open2(state + "/arrived", O_RDWR);
+        setState("lost", sprintf("%s %d tell\n", how, Close));
+        assertTrue(sc.isAlive(30s), how);
+        go.write("x");
+        assertEq(<78>, arrived.readBinary(1, 30s), how);
+    }
+
+    #! Lets a server that waits go on to its end
+    private resume(string how) {
+        unlink(state + "/lost");
+        if (how == "frozen" || how == "silent" || how == "paused") {
+            File f();
+            f.open2(state + "/resume", O_RDWR);
+            f.write("x");
+        }
+    }
+
+    #! Checks one call: an error in time, and a client that works afterwards
+    private checkCall(string how, string name, int request, code call, date limit) {
+        SFTPClient sc = getLosingClient(how, request);
+        on_exit sc.disconnect();
+        *hash<ExceptionInfo> ex;
+        date start = now_us();
+        try {
+            call(sc);
+        } catch (hash<ExceptionInfo> ex0) {
+            ex = ex0;
+        }
+        date elapsed = now_us() - start;
+        resume(how);
+        string label = sprintf("%s: %s", how, name);
+        assertTrue(exists ex, label + ": an error is raised");
+        assertRegex(Errors{how}, ex.desc ?? "", label);
+        assertTrue(elapsed < limit, sprintf("%s took %y", label, elapsed));
+        # the connection is closed, and the next call makes a new one
+        assertEq(binary(strmul("z", 10)), sc.getFile("/10-10-z", 30s), label + ": the client works afterwards");
+    }
+
+    private checkCalls(string how, date limit, *string without) {
+        hash<string, list<auto>> calls = {
+            "list: open": (OpenDir, sub (SFTPClient sc) { sc.list("/", Timeout); }),
+            "list: read": (ReadDir, sub (SFTPClient sc) { sc.list("/", Timeout); }),
+            "listFull: open": (OpenDir, sub (SFTPClient sc) { sc.listFull("/", Timeout); }),
+            "listFull: read": (ReadDir, sub (SFTPClient sc) { sc.listFull("/", Timeout); }),
+            # the check of the connection opens and closes a directory
+            "check: close": (Close, sub (SFTPClient sc) { sc.listFull("/", Timeout); }),
+            "stat": (Stat, sub (SFTPClient sc) { sc.stat("/10-10-a", Timeout); }),
+            "removeFile": (Remove, sub (SFTPClient sc) { sc.removeFile("/10-10-a", Timeout); }),
+            "rename": (Rename, sub (SFTPClient sc) { sc.rename("/10-10-a", "/10-10-c", Timeout); }),
+            "mkdir": (MkDir, sub (SFTPClient sc) { sc.mkdir("/new", 0755, Timeout); }),
+            "chmod": (SetStat, sub (SFTPClient sc) { sc.chmod("/10-10-a", 0600, Timeout); }),
+            "getFile: open": (Open, sub (SFTPClient sc) { sc.getFile("/10-10-a", Timeout); }),
+            "getFile: read": (Read, sub (SFTPClient sc) { sc.getFile("/10-10-a", Timeout); }),
+            "get: read": (Read, sub (SFTPClient sc) { sc.get("/10-10-a", new BinaryOutputStream(), Timeout); }),
+            "putFile: write": (Write, sub (SFTPClient sc) { sc.putFile("abc", "/upload-a", 0644, Timeout); }),
+        };
+        remove calls{without};
+        foreach hash<auto> i in (calls.pairIterator()) {
+            checkCall(how, i.key, i.value[0], i.value[1], limit);
+        }
+    }
+
+    frozenTest() {
+        checkCalls("frozen", Limit);
+    }
+
+    silentTest() {
+        checkCalls("silent", Limit);
+    }
+
+    closedTest() {
+        # a listing or a file that has arrived is returned, although its handle cannot be closed any more
+        checkCalls("closed", NoWait, "check: close");
+    }
+
+    exitTest() {
+        checkCalls("exit", NoWait);
+    }
+
+    connectTest() {
+        foreach int request in (Init, RealPath) {
+            foreach string how in ("frozen", "silent") {
+                SFTPClient sc = getClient();
+                on_exit sc.disconnect();
+                setState("lost", sprintf("%s %d\n", how, request));
+                date start = now_us();
+                *hash<ExceptionInfo> ex;
+                try {
+                    # an implicit connection
+                    sc.listFull("/", Timeout);
+                } catch (hash<ExceptionInfo> ex0) {
+                    ex = ex0;
+                }
+                date elapsed = now_us() - start;
+                resume(how);
+                string label = sprintf("%s at request %d", how, request);
+                assertEq("SFTPCLIENT-TIMEOUT", ex.err, label);
+                assertTrue(elapsed < Limit, sprintf("%s took %y", label, elapsed));
+                assertEq(2, sc.listFull("/", 30s).size(), label + ": the client works afterwards");
+            }
+        }
+    }
+
+    execTest() {
+        SSH2Client sc = getSshClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        SSH2Channel chan = sc.openSessionChannel(30s);
+        # the command stops the sshd that started it
+        chan.exec("echo started; " + freeze);
+        date start = now_us();
+        *hash<ExceptionInfo> ex;
+        try {
+            # the output before the loss can arrive in one or more reads
+            while (True) {
+                chan.read(0, Timeout);
+                start = now_us();
+            }
+        } catch (hash<ExceptionInfo> ex0) {
+            ex = ex0;
+        }
+        date elapsed = now_us() - start;
+        resume("frozen");
+        assertEq("SSH2CHANNEL-TIMEOUT", ex.err);
+        assertTrue(elapsed < Limit, sprintf("the read took %y", elapsed));
+        # the client connects again
+        sc.connect(30s);
+        assertEq(1, sc.connected());
+    }
+
+    channelCloseTest() {
+        # the channel is closed by a disconnect, or by the end of its object; both waited without a limit
+        SSH2Client sc = getSshClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        SSH2Channel chan = sc.openSessionChannel(30s);
+        chan.exec(freeze);
+        # the read ends with its timeout, and the connection stays
+        assertThrows("SSH2CHANNEL-TIMEOUT", \chan.readBlock(), (10, 0, Timeout));
+        Queue done();
+        background sub () {
+            date start = now_us();
+            sc.disconnect(Timeout);
+            done.push(now_us() - start);
+        }();
+        *date elapsed;
+        try {
+            elapsed = done.get(Limit);
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("QUEUE-TIMEOUT", ex.err);
+        }
+        resume("frozen");
+        assertTrue(exists elapsed, "the disconnect ends in time");
+        sc.connect(30s);
+        assertEq(1, sc.connected());
+    }
+
+    unansweredHandshakeTest() {
+        # the system accepts the connection, and nothing is ever sent
+        Socket listener();
+        listener.bindINET("127.0.0.1", "0");
+        listener.listen();
+        SFTPClient sc(sprintf("sftp://nobody@127.0.0.1:%d", listener.getSocketInfo().port));
+        date start = now_us();
+        assertThrows("SSH2CLIENT-TIMEOUT", "timeout after 3000ms", \sc.connect(), Timeout);
+        date elapsed = now_us() - start;
+        assertTrue(elapsed < Limit, sprintf("the connect took %y", elapsed));
+    }
+
+    disconnectTest() {
+        # sshd stops answering while a transfer has its file open; its stream then disconnects the client
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        *date elapsed;
+        CallbackStream os(sub () {
+            if (!elapsed) {
+                setState("lost", sprintf("frozen %d\n", Close));
+                date start = now_us();
+                sc.disconnect(Timeout);
+                elapsed = now_us() - start;
+            }
+        });
+        assertThrows("SFTPCLIENT-GET-ERROR", "the session was closed while the output stream was written to",
+            \sc.get(), ("/0-200000-a", os, 60s));
+        assertTrue(elapsed < Limit, sprintf("the disconnect took %y", elapsed));
+        resume("frozen");
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+    }
+
+    idleDisconnectTest() {
+        # the connection is lost while the client does nothing
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        loseIdleConnection(sc, "frozen-after");
+        date start = now_us();
+        # the disconnect says that the server did not take part in it
+        assertThrows("SFTPCLIENT-TIMEOUT", \sc.disconnect(), Timeout);
+        date elapsed = now_us() - start;
+        resume("frozen");
+        assertTrue(elapsed < Limit, sprintf("the disconnect took %y", elapsed));
+        assertFalse(sc.isAlive(30s));
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+    }
+
+    idleEndTest() {
+        foreach string how in ("closed-after", "exit-after") {
+            SFTPClient sc = getClient();
+            on_exit sc.disconnect();
+            sc.connect(30s);
+            loseIdleConnection(sc, how);
+            unlink(state + "/lost");
+            # the call makes a new connection
+            assertEq(2, sc.listFull("/", 30s).size(), how);
+        }
+    }
+
+    reconnectTest() {
+        # connect() closes the lost connection first, within its own timeout; each connection has a server of its own.
+        # The time includes a complete login, which can take seconds on a busy host: a second wait would take 20 seconds
+        const date ConnectTimeout = 10s;
+        const date ConnectLimit = 19s;
+        {
+            SFTPClient sc = getClient();
+            on_exit sc.disconnect();
+            sc.connect(30s);
+            loseIdleConnection(sc, "frozen-after");
+            unlink(state + "/lost");
+            date start = now_us();
+            sc.connect(ConnectTimeout);
+            date elapsed = now_us() - start;
+            resume("frozen");
+            assertTrue(elapsed < ConnectLimit, sprintf("SFTPClient::connect() took %y", elapsed));
+            assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+        }
+        {
+            SSH2Client sc = getSshClient();
+            on_exit sc.disconnect();
+            sc.connect(30s);
+            SSH2Channel chan = sc.openSessionChannel(30s);
+            chan.exec(freeze);
+            assertThrows("SSH2CHANNEL-TIMEOUT", \chan.readBlock(), (10, 0, Timeout));
+            date start = now_us();
+            sc.connect(ConnectTimeout);
+            date elapsed = now_us() - start;
+            resume("frozen");
+            assertTrue(elapsed < ConnectLimit, sprintf("SSH2Client::connect() took %y", elapsed));
+            chan = sc.openSessionChannel(30s);
+            chan.exec("echo works");
+            assertEq("works\n", chan.readBlock(6, 0, 30s), "the client works afterwards");
+        }
+    }
+
+    #! Continues a poll operation until it waits for the data of the file
+    private hash<SocketPollInfo> pollUntilRead(AbstractPollOperation op) {
+        while (True) {
+            *hash<SocketPollInfo> info = op.continuePoll();
+            if (!info) {
+                throw "TEST-ERROR", "the poll operation did not wait for the data of the file";
+            }
+            if (op.getState() == "sftp-read") {
+                return info;
+            }
+            Socket::poll((info,), 30s);
+        }
+    }
+
+    pollTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        # the server does not answer the first read of the file until the end of the calls: no call may wait for it
+        File arrived();
+        arrived.open2(state + "/arrived", O_RDWR);
+        setState("lost", sprintf("paused %d tell\n", Read));
+        AbstractPollOperation op = sc.startPollGetFile("/0-2000000-a");
+        *hash<SocketPollInfo> info = pollUntilRead(op);
+        assertEq(<78>, arrived.readBinary(1, 30s));
+        string local = state + "/local";
+        hash<string, code> calls = {
+            "list": sub () { sc.list("/", Timeout); },
+            "listFull": sub () { sc.listFull("/", Timeout); },
+            "stat": sub () { sc.stat("/10-10-a", Timeout); },
+            "lstat": sub () { sc.lstat("/10-10-a", Timeout); },
+            "statvfs": sub () { sc.statvfs("/", Timeout); },
+            "removeFile": sub () { sc.removeFile("/10-10-a", Timeout); },
+            "rename": sub () { sc.rename("/10-10-a", "/10-10-c", Timeout); },
+            "chmod": sub () { sc.chmod("/10-10-a", 0600, Timeout); },
+            "chown": sub () { sc.chown("/10-10-a", 1, 1, Timeout); },
+            "mkdir": sub () { sc.mkdir("/new", 0755, Timeout); },
+            "rmdir": sub () { sc.rmdir("/new", Timeout); },
+            "chdir": sub () { sc.chdir("/", Timeout); },
+            "symlink": sub () { sc.symlink("/10-10-a", "/link", Timeout); },
+            "readlink": sub () { sc.readlink("/link", Timeout); },
+            "getFile": sub () { sc.getFile("/10-10-a", Timeout); },
+            "getTextFile": sub () { sc.getTextFile("/10-10-a", Timeout); },
+            "get": sub () { sc.get("/10-10-a", new BinaryOutputStream(), Timeout); },
+            "retrieveFile": sub () { sc.retrieveFile("/10-10-a", local, Timeout); },
+            "putFile": sub () { sc.putFile("abc", "/upload-a", 0644, Timeout); },
+            "put": sub () { sc.put(new BinaryInputStream(<abcd>), "/upload-a", Timeout); },
+            "transferFile": sub () { sc.transferFile(get_script_path(), "/upload-a", Timeout); },
+            "connect": sub () { sc.connect(Timeout); },
+            "disconnect": sub () { sc.disconnect(Timeout); },
+            "exchange": sub () { sc.listExchangeDirectory("/", "openssh-posix", NOTHING, Timeout); },
+        };
+        date start = now_us();
+        foreach hash<auto> i in (calls.pairIterator()) {
+            assertThrows("SSH2-POLL-IN-PROGRESS", i.key + "\\(\\)", i.value, NOTHING, i.key);
+        }
+        # an exchange reports the error in its receipt
+        hash<SftpExchangeSpec> spec = <SftpExchangeSpec>{
+            "profile": "openssh-posix",
+            "remote_path": "/x",
+            "length": 4,
+            "sha256": <01020304>.toSHA256(),
+            "staging_dir": "/stage",
+            "collision_policy": "replace",
+        };
+        hash<string, SftpExchangeReceipt> receipts = {
+            "publishVerified": sc.publishVerified(new BinaryInputStream(<01020304>), spec, Timeout),
+            "acquireVerified": sc.acquireVerified(spec, local, Timeout),
+        };
+        # whether this build can run the verified exchange is decided independently (compiled and runtime libssh2 both
+        # 1.11.1 or newer, and POSIX rename for openssh-posix), not from the receipt: a capable build reaches the busy
+        # guard and fails with SSH2-POLL-IN-PROGRESS, while an incapable one refuses the profile before connecting.
+        # The incapable outcome is checked in full (outcome, error and detail) so that an SFTP-EXCHANGE-UNSUPPORTED
+        # raised for another reason (a bypassed busy guard, a host-key mismatch) is not mistaken for it.
+        bool capable = SFTPClient::exchangeProfileSupported("openssh-posix");
+        foreach hash<auto> i in (receipts.pairIterator()) {
+            if (capable) {
+                assertEq(("failed", "SSH2-POLL-IN-PROGRESS"), (i.value.outcome, i.value.error), i.key);
+            } else {
+                assertEq(("unsupported", "SFTP-EXCHANGE-UNSUPPORTED",
+                          "no qualified commit contract for this profile and policy"),
+                         (i.value.outcome, i.value.error, i.value.detail), i.key);
+            }
+        }
+        assertFalse(is_file(local), "no local file is created");
+        # these two answer from what is known
+        assertTrue(sc.isAlive(Timeout));
+        assertTrue(sc.isAliveEx(Timeout));
+        date elapsed = now_us() - start;
+        assertTrue(elapsed < NoWait, sprintf("the calls took %y", elapsed));
+        # the operation goes on as if nothing had been called
+        resume("paused");
+        # an answer that was not read yet stays for the operation
+        assertTrue(Socket::poll((info,), 30s).val(), "the file's data arrives");
+        assertTrue(sc.isAlive(Timeout), "data in the socket");
+        while (info = op.continuePoll()) {
+            Socket::poll((info,), 30s);
+        }
+        assertTrue(op.goalReached());
+        assertEq(2000000, op.getOutput().size());
+        assertTrue(sc.isAliveEx(30s));
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+    }
+
+    pollAliveTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        # there is no session yet
+        AbstractPollOperation op = sc.startPollGetFile("/0-200000-a");
+        assertFalse(sc.isAlive(Timeout), "not started");
+        assertFalse(sc.isAliveEx(Timeout), "not started");
+        # the socket is connected, and there is no SFTP session yet
+        while (op.getState() != "ssh-handshake") {
+            *hash<SocketPollInfo> info = op.continuePoll();
+            if (!info) {
+                throw "TEST-ERROR", "the poll operation did not wait in the SSH handshake";
+            }
+            if (op.getState() != "ssh-handshake") {
+                Socket::poll((info,), 30s);
+            }
+        }
+        assertFalse(sc.isAlive(Timeout), "SSH handshake");
+        assertFalse(sc.isAliveEx(Timeout), "SSH handshake");
+        op.abort();
+        # the server closes the connection when it is asked for the data of the file
+        sc.connect(30s);
+        op = sc.startPollGetFile("/0-200000-a");
+        setState("lost", sprintf("closed %d\n", Read));
+        *hash<SocketPollInfo> info = pollUntilRead(op);
+        # what the server has sent before is not read by the check: it stays for the operation
+        assertTrue(Socket::poll((info,), 30s).val(), "the end of the connection arrives");
+        assertFalse(sc.isAlive(Timeout), "closed");
+        assertFalse(sc.isAliveEx(Timeout), "closed");
+        assertThrows("SSH2-ERROR", sub () {
+            while (info = op.continuePoll()) {
+                Socket::poll((info,), 5s);
+            }
+        });
+        unlink(state + "/lost");
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+    }
+
+    pollReconnectTest() {
+        # the connection is lost before the operation has opened the file: it makes a new connection once
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        setState("lost", sprintf("closed %d\n", Stat));
+        AbstractPollOperation op = sc.startPollGetFile("/0-200000-a");
+        *hash<SocketPollInfo> info = op.continuePoll();
+        # the server can close the connection before the first step returns, which then starts the new one
+        if (op.getState() == "sftp-stat") {
+            assertTrue(Socket::poll((info,), 30s).val(), "the end of the connection arrives");
+        } else {
+            assertRegex("^ssh-", op.getState());
+        }
+        unlink(state + "/lost");
+        while (info = op.continuePoll()) {
+            Socket::poll((info,), 30s);
+        }
+        assertTrue(op.goalReached());
+        assertEq(200000, op.getOutput().size());
+    }
+
+    pollEndTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        sc.connect(30s);
+        setState("lost", sprintf("exit %d\n", Read));
+        AbstractPollOperation op = sc.startPollGetFile("/0-200000-a");
+        date start = now_us();
+        assertThrows("SSH2-ERROR", "the server closed the SFTP channel", sub () {
+            while (!op.goalReached()) {
+                *hash<SocketPollInfo> info = op.continuePoll();
+                if (info) {
+                    Socket::poll((info,), 5s);
+                }
+                if (now_us() - start > Limit) {
+                    throw "TEST-ERROR", "the poll operation waits for an answer";
+                }
+            }
+        });
+        date elapsed = now_us() - start;
+        unlink(state + "/lost");
+        assertTrue(elapsed < NoWait, sprintf("the poll operation took %y", elapsed));
+        assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+    }
+
+    #! Returns the result of a call in another thread; ends the test if the call does not end
+    /** A call that does not end keeps the client locked: every other use of the client, also its destruction, would
+        wait for it without a limit, and the test would never say what happened
+    */
+    private string getResult(Queue result, string what) {
+        try {
+            return result.get(30s);
+        } catch (hash<ExceptionInfo> ex) {
+            stderr.printf("ERROR: %s did not end in 30 seconds (%s); the test ends here\n", what, ex.err);
+            stderr.sync();
+            kill(getpid(), SIGKILL);
+            rethrow;
+        }
+    }
+
+    cancelTest() {
+        # the requests by the call that sends them; the first request of a call is the check of the connection.  A
+        # cancelled thread must close the connection without a wait, and whether it does can depend on the time that
+        # other threads take, so that each case runs several times
+        list<auto> cases = (
+            (OpenDir, sub (SFTPClient sc) { sc.listFull("/", 60s); }),
+            (ReadDir, sub (SFTPClient sc) { sc.listFull("/", 60s); }),
+            (Read, sub (SFTPClient sc) { sc.getFile("/0-200000-a", 60s); }),
+            (Write, sub (SFTPClient sc) { sc.putFile("abc", "/upload-a", 0644, 60s); }),
+        );
+        foreach int i in (xrange(0, 20)) {
+            int request = cases[i % 4][0];
+            code call = cases[i % 4][1];
+            SFTPClient sc = getClient();
+            on_exit sc.disconnect();
+            sc.connect(30s);
+            setState("lost", sprintf("frozen %d tell\n", request));
+            Queue result();
+            int tid = background sub () {
+                try {
+                    call(sc);
+                    result.push("no exception");
+                } catch (hash<ExceptionInfo> ex) {
+                    result.push(ex.err);
+                }
+            }();
+            File arrived();
+            arrived.open2(state + "/arrived", O_RDWR);
+            assertEq(<78>, arrived.readBinary(1, 30s));
+            assertTrue(cancel_thread(tid, "test"));
+            # neither a new connection nor the wait for the old one follows
+            assertEq("THREAD-CANCELLED", getResult(result, sprintf("the cancelled call at request %d", request)),
+                request.toString());
+            resume("frozen");
+            assertEq(2, sc.listFull("/", 30s).size(), "the client works afterwards");
+        }
+    }
+
+    slowTest() {
+        # the timeout is the time without an answer, not the time of the whole call: 5 answers with 2 seconds before
+        # each take longer than the timeout
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        setState("listing", "10-10-a\n10-10-b\n10-10-c\n10-10-d\n10-10-e\n");
+        on_exit setState("listing", "10-10-a\n10-10-b\n");
+        setState("slow", "1\n");
+        on_exit unlink(state + "/slow");
+        sc.connect(30s);
+        date start = now_us();
+        assertEq(5, sc.listFull("/", Timeout).size());
+        date elapsed = now_us() - start;
+        assertTrue(elapsed > Timeout * 2, sprintf("the listing took %y", elapsed));
+        assertTrue(sc.isAlive(), "the default timeout is long enough for an answer after half a second");
+    }
+}
+
+#! Returns the Python interpreter that runs the server's scripts
+string sub get_python() {
+    return trim(backquote("command -v python3"));
+}

@@ -4,6 +4,98 @@
 
     @tableofcontents
 
+    @section ssh2v250 ssh2 Module Version 2.5.0
+    - added @ref Qore::SSH2::SFTPClient::exchangeProfileSupported() "SFTPClient::exchangeProfileSupported()" so that
+      callers can tell whether a build can run the verified SFTP exchange for an endpoint profile without attempting
+      one (the compiled and runtime \c libssh2 must be 1.11.1 or newer, and the \c "openssh-posix" profile also needs
+      POSIX rename)
+
+    @section ssh2v242 ssh2 Module Version 2.4.2
+    - @ref Qore::SSH2::SSH2Client::openDirectTcpipChannel() "SSH2Client::openDirectTcpipChannel()" gives the SSH server
+      the checked addresses of the destination if the calling code has a network sandbox, and not its name.
+    - Fixed: failed @ref Qore::SSH2::SFTPClient::put() "SFTPClient::put()",
+      @ref Qore::SSH2::SFTPClient::putFile() "SFTPClient::putFile()", and
+      @ref Qore::SSH2::SFTPClient::transferFile() "SFTPClient::transferFile()" uploads now remove the partial remote
+      file they created (without removing pre-existing overwritten files or unlinking across a reconnected session),
+      and @ref Qore::SSH2::SSH2Client::scpPut() "SSH2Client::scpPut()" stops and closes the channel without waiting
+      for server EOF when the source stream fails or ends short
+      (<a href="https://github.com/qoretechnologies/qore/issues/9778">qore issue 9778</a>).
+
+    @section ssh2v241 ssh2 Module Version 2.4.1
+    - Fixed: another SFTP operation or @ref Qore::SSH2::SSH2Base::connect() "connect()" on the same
+      @ref Qore::SSH2::SFTPClient "SFTPClient" while a transfer stream of
+      @ref Qore::SSH2::SFTPClient::get() "SFTPClient::get()", @ref Qore::SSH2::SFTPClient::put() "SFTPClient::put()",
+      or @ref Qore::SSH2::SFTPClient::publishVerified() "SFTPClient::publishVerified()" is in use is now refused at
+      once with \c SFTP-EXCHANGE-BUSY instead of waiting until its timeout;
+      @ref Qore::SSH2::SFTPClient::isAlive() "SFTPClient::isAlive()" and
+      @ref Qore::SSH2::SFTPClient::isAliveEx() "SFTPClient::isAliveEx()" send no request and answer from what is known
+      about the connection
+      (<a href="https://github.com/qoretechnologies/qore/issues/10322">qore issue 10322</a>).
+
+    @section ssh2v240 ssh2 Module Version 2.4.0
+    - Security: @ref Qore::SSH2::SSH2Client "SSH2Client" and @ref Qore::SSH2::SFTPClient "SFTPClient" objects created
+      by sandboxed code (when a @ref Qore::SandboxManager "SandboxManager" is active) no longer inherit the process
+      user's login (OS username, <tt>~/.ssh/id_rsa</tt> default keys, <tt>SSH_AUTH_SOCK</tt> agent, or auto-resolved
+      <tt>~/.ssh/known_hosts</tt>) regardless of the sandbox's filesystem or network policy, even when
+      @ref Qore::SSH2::SSH2Base::getDefaultProcessLogin() "SSH2Base::getDefaultProcessLogin()" is @ref Qore::True "True".
+      When the automatic <tt>~/.ssh/known_hosts</tt> file is omitted for a sandboxed client, host key verification
+      refuses both \c SSH2_HOSTKEY_TOFU and \c SSH2_HOSTKEY_TOFU_SESSION with \c SSH2-HOSTKEY-ERROR until the caller
+      configures a file with @ref Qore::SSH2::SSH2Base::setKnownHostsFile() "setKnownHostsFile()" (or explicitly passes
+      \c "" to opt into session-only trust without a file), a host key store, or an expected host key; trusted host
+      code that allows the login with @ref Qore::SSH2::SSH2Base::allowProcessLogin() "SSH2Base::allowProcessLogin()"
+      for the client (or with \c setProcessLogin(True) on its own connection object) restores the automatic
+      <tt>~/.ssh/known_hosts</tt> file as well.
+      A client that sandboxed code creates from a connection object lent to it has neither the process login nor that
+      file until the host calls \c setProcessLogin(True) on the connection.
+      Clients created by unsandboxed host code and lent to sandboxed code keep their process login, and explicit
+      credentials (password, in-memory key data, explicitly named key files allowed by policy, or client identity
+      providers) continue to work.
+    - Security: @ref Qore::SSH2::SSH2Channel::requestAuthAgent() "SSH2Channel::requestAuthAgent()" raises
+      \c PERMISSION-DENIED when process login is disabled on the client.
+
+    @section ssh2v231 ssh2 Module Version 2.3.1
+    - Fixed: @ref Qore::SSH2::SSH2Channel::write() "SSH2Channel::write()" raises one exception if the connection fails
+      after a part of the data has been written; it tried again before and added an exception for each attempt.
+
+    @section ssh2v230 ssh2 Module Version 2.3.0
+    - @ref Qore::SSH2::SFTPClient::publishVerified() "SFTPClient::publishVerified()" accepts the \c no-replace collision
+      policy with the \c openssh-posix profile.  It publishes with the \c hardlink\@openssh.com extension of OpenSSH: if
+      the committed path exists, it fails with \c SFTP-EXCHANGE-EXISTS and the file there stays as it is; if the server
+      cannot create hard links, the outcome is \c unsupported with \c SFTP-EXCHANGE-NO-LINKS and nothing is published;
+      see @ref ssh2verifiedexchange
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
+    - @ref Qore::SSH2::SFTPClient::list() "SFTPClient::list()",
+      @ref Qore::SSH2::SFTPClient::listFull() "SFTPClient::listFull()" and
+      @ref Qore::SSH2::SFTPClient::listExchangeDirectory() "SFTPClient::listExchangeDirectory()" have a new optional
+      argument \a max_entries: a directory with more entries raises \c SFTPCLIENT-LIST-LIMIT and nothing is returned
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
+    - Clients can be created in several threads at the same time
+      (<a href="https://github.com/qoretechnologies/qore/issues/10416">qore issue 10416</a>).
+    - @ref Qore::SSH2::SSH2Client::scpGet() "SSH2Client::scpGet()" with an output stream writes only the data of the file;
+      a zero byte that belongs to the protocol came after it before, and the call could wait until its timeout after the
+      end of the data.  It raises \c SSH2CLIENT-SCPGET-ERROR if the server cannot send the whole file.
+    - Fixed: a call on a lost connection could take several times its timeout, and at least a minute with a short one, or
+      never end when a channel was closed, as closing the connection waited for the server again.  An error now comes at
+      the latest one timeout after the server's last answer; see @ref ssh2timeouts
+      (<a href="https://github.com/qoretechnologies/qore/issues/10425">qore issue 10425</a>):
+      - \c SFTPClient methods check an existing connection with the timeout of the call.  If the server does not answer,
+        the call raises \c SFTPCLIENT-TIMEOUT, and the next call makes a new connection.
+      - @ref Qore::SSH2::SFTPClient::isAlive() "SFTPClient::isAlive()" and
+        @ref Qore::SSH2::SFTPClient::isAliveEx() "SFTPClient::isAliveEx()" observe their timeout, which was ignored.  The
+        default is now 60 seconds; it was documented as 60 milliseconds.
+      - If the server ends the SFTP service while the connection stays, the call fails at once; so does an operation
+        of @ref Qore::SSH2::SFTPClient::startPollGetFile() "SFTPClient::startPollGetFile()", which waited forever.
+      - A call whose thread is cancelled while it waits for the server ends at once; it could go on forever and keep the
+        client locked.
+      - Another call on the client during such an operation, ex: \c SFTPClient::stat(), raises \c SSH2-POLL-IN-PROGRESS, as
+        documented; it sent its request before, and the next step of the operation could wait for the server.
+        \c isAlive() and \c isAliveEx() send no request then: they answer from what is known about the connection.
+
+    @section ssh2v221 ssh2 Module Version 2.2.1
+    - The @ref ssh2connectionsintro "Ssh2Connections" module no longer loads the SftpPollerUtil module, which creates
+      data types when it is loaded: the sequence of data provider type IDs can be set after it has been loaded
+      (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>).
+
     @section ssh2v220 ssh2 Module Version 2.2.0
     - Added @ref Qore::SSH2::SFTPClient::setHostKeyPin() "SFTPClient::setHostKeyPin()", a host key check in addition to
       all others; @ref SftpPoller::SftpPoller "SftpPoller" 1.11 checks its \c host_key_sha256 option with it at every
@@ -12,7 +104,7 @@
     - The \c "sftp-file-event" action ("SFTP file received") in @ref sftppollerintro "SftpPoller" 1.10 no longer
       offers the connection-owned options listed in @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions"
       (\c url, \c keyfile, \c known_hosts, \c host_key_policy, \c verify_host_key, \c use_agent and
-      \c expected_host_key), sharing the list with @ref Ssh2Connections::SftpConnection "SftpConnection"; all other
+      \c expected_host_key), which @ref Ssh2Connections::SftpConnection "SftpConnection" sets; all other
       poller constructor options remain offered (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>).
     - The memory for a file that @ref Qore::SSH2::SFTPClient::getFile() "SFTPClient::getFile()",
       @ref Qore::SSH2::SFTPClient::getTextFile() "SFTPClient::getTextFile()" and

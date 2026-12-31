@@ -3,26 +3,48 @@
 # SPDX-License-Identifier: MIT
 %modern
 %prepend-module-path "${SCRIPT_DIR}/../../qlib"
-%requires ssh2
+%requires ssh2 >= 2.3
 %requires QUnit
 %exec-class ContractTest
 
 class ContractTest inherits QUnit::Test {
     constructor() : Test("SFTP publication contracts", "1.0", \ARGV) {
         addTestCase("refuse unqualified agreements before connecting", \refusal());
+        addTestCase("short values in an agreement", \shortValues());
         set_return_value(main());
+    }
+    # the texts of an agreement are read whatever their length is
+    private shortValues() {
+        SFTPClient c("sftp://fixture@127.0.0.1:1");
+        hash<SftpExchangeSpec> s = <SftpExchangeSpec>{"profile": "p", "collision_policy": "c", "remote_path": "/a",
+            "staging_dir": "/s", "length": 0};
+        hash<SftpExchangeReceipt> r = c.publishVerified(new BinaryInputStream(binary()), s);
+        assertEq(("unsupported", "SFTP-EXCHANGE-UNSUPPORTED"), (r.outcome, r.error));
+        assertEq(("/a", "p", "c"), (r.remote_path, r.profile, r.collision_policy));
+        r = c.acquireVerified(s, "/tmp/a");
+        assertEq(("unsupported", "/a"), (r.outcome, r.remote_path));
+        # a short path that is not absolute is refused
+        s.remote_path = "a";
+        r = c.publishVerified(new BinaryInputStream(binary()), s);
+        assertEq(("failed", "SFTP-EXCHANGE-ARG", "a"), (r.outcome, r.error, r.remote_path));
     }
     private refusal() {
         SFTPClient c("sftp://fixture@127.0.0.1:1");
-        hash<SftpExchangeSpec> s = <SftpExchangeSpec>{"profile": "openssh-posix", "collision_policy": "no-replace",
+        hash<SftpExchangeSpec> s = <SftpExchangeSpec>{"profile": "hosted-immutable", "collision_policy": "replace",
+            "remote_path": "/inbound/orders", "staging_dir": "/staging", "length": 0,
+            "host_key_sha256": strmul("a", 64)};
+        assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
+        s = <SftpExchangeSpec>{"profile": "openssh-posix", "collision_policy": "keep-both",
             "remote_path": "/incoming/orders", "staging_dir": "/staging", "length": 0};
         assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
         s.profile = "generic-sftp-v3";
         assertEq("unsupported", c.acquireVerified(s, "/incoming/orders").outcome);
         if (ENV.QORE_TEST_UNQUALIFIED_LIBSSH2) {
             s.profile = "openssh-posix";
-            s.collision_policy = "replace";
-            assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome);
+            foreach string policy in ("no-replace", "replace") {
+                s.collision_policy = policy;
+                assertEq("unsupported", c.publishVerified(new BinaryInputStream(binary()), s).outcome, policy);
+            }
             assertEq("unsupported", c.acquireVerified(s, "/incoming/orders").outcome);
         }
     }

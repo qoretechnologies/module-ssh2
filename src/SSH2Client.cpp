@@ -26,12 +26,14 @@
 #include "SSH2Channel.h"
 #include "SSH2Listener.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <map>
 #include <utility>
 #include <cstring>
 #include <chrono>
+#include <vector>
 #include <sys/types.h>
 #ifdef HAVE_PWD_H
 #include <pwd.h>
@@ -57,6 +59,39 @@ static const char *SSH2CLIENT_NOT_CONNECTED = "SSH2CLIENT-NOT-CONNECTED";
 static const char *SSH2CLIENT_CONNECT_ERROR = "SSH2CLIENT-CONNECT-ERROR";
 const char *SSH2_ERROR = "SSH2-ERROR";
 const char *SSH2_CONNECTED = "SSH2-CONNECTED";
+
+#ifdef HAVE_PWD_H
+//! the name and the home directory of the user that runs the process
+struct Ssh2ProcessUser {
+    std::string name;
+    std::string home;
+};
+
+//! Looks up the user that runs the process; returns false if there is no entry for it
+/** Clients are created in any thread, so the entry is read with getpwuid_r() into a buffer of this call: the data that
+    getpwuid() returns is shared by all threads.
+*/
+static bool ssh2_get_process_user(Ssh2ProcessUser& user) {
+    // the largest entry that is read
+    constexpr size_t max_size = 1024 * 1024;
+    std::vector<char> buf(1024);
+    struct passwd entry;
+    struct passwd* found = nullptr;
+    int rc;
+    while ((rc = getpwuid_r(getuid(), &entry, buf.data(), buf.size(), &found)) == EINTR
+            || (rc == ERANGE && buf.size() < max_size)) {
+        if (rc == ERANGE) {
+            buf.resize(buf.size() * 2);
+        }
+    }
+    if (rc || !found || !found->pw_name) {
+        return false;
+    }
+    user.name = found->pw_name;
+    user.home = found->pw_dir ? found->pw_dir : "";
+    return true;
+}
+#endif
 
 std::string mode2str(const int mode) {
     std::string ret=std::string("----------");
@@ -189,12 +224,15 @@ static int ssh2_check_unix_socket_access(const char* path, bool check_fs, Except
 
 //! checks that the caller's sandbox allows a connection to the destination of a TCP tunnel
 /** The SSH server makes the connection, so it can reach destinations that the caller could not connect to; as with
-    a connection through a proxy, the sandbox must allow the destination as well as the server.  The server resolves
-    the host name itself, so every address that the name resolves to must be allowed.
+    a connection through a proxy, the sandbox must allow the destination as well as the server.  Every address that
+    the host name resolves to must be allowed, and the server gets these addresses.
+
+    @param addrs returns the checked addresses in the order of the lookup; empty if there is no sandbox
 
     @return 0 if allowed, -1 if denied or if the destination cannot be checked (an exception is raised)
 */
-static int ssh2_check_tunnel_destination(const char* host, int port, ExceptionSink* xsink) {
+static int ssh2_check_tunnel_destination(const char* host, int port, std::vector<std::string>& addrs,
+        ExceptionSink* xsink) {
     QoreSandboxManagerHelper smh(QoreSandboxManagerHelper::Policy);
     if (!smh) {
         return 0;
@@ -213,6 +251,16 @@ static int ssh2_check_tunnel_destination(const char* host, int port, ExceptionSi
     for (struct addrinfo* p = list; p; p = p->ai_next) {
         if (!smh->checkNetworkAccess(host, p->ai_addr, p->ai_addrlen, QSEC_NET_TCP, xsink)) {
             return -1;
+        }
+        char addr[NI_MAXHOST];
+        int rc = getnameinfo(p->ai_addr, p->ai_addrlen, addr, sizeof(addr), nullptr, 0, NI_NUMERICHOST);
+        if (rc) {
+            xsink->raiseException("NETWORK-ACCESS-DENIED", "cannot check the destination '%s' of the SSH tunnel "
+                "against the sandbox: %s", host, gai_strerror(rc));
+            return -1;
+        }
+        if (std::find(addrs.begin(), addrs.end(), addr) == addrs.end()) {
+            addrs.push_back(addr);
         }
     }
     return 0;
@@ -630,7 +678,7 @@ SSH2Client::~SSH2Client() {
     printd(5, "SSH2Client::~SSH2Client() this: %p\n", this);
 
     // disconnect
-    disconnectUnlocked(true);
+    disconnectUnlocked(true, DEFAULT_TIMEOUT_MS);
     if (client_identity_provider) {
         client_identity_provider->deref(nullptr);
     }
@@ -646,15 +694,15 @@ void SSH2Client::setKeysIntern() {
         return;
     }
     // prefill the user and 'estimate' the key files for rsa
-    struct passwd* usrpwd = getpwuid(getuid());
-    //printd(5, "SSH2Client::setKeysIntern() usrpwd: %p (sshuser: '%s')\n", usrpwd, sshuser.c_str());
+    Ssh2ProcessUser user;
+    bool found = ssh2_get_process_user(user);
 
     // set the keys automatically from the current user's information if there is no explicit user (in which case the
     // current user will be set automatically) or if the explicit user is the same as the current user
-    if (usrpwd && (sshuser.empty() || sshuser == usrpwd->pw_name)) {
+    if (found && (sshuser.empty() || sshuser == user.name)) {
         // only set keys if the current user has access to the filesystem
         if (!(getProgram()->getParseOptions() & PO_NO_FILESYSTEM)) {
-            sshkeys_priv = usrpwd->pw_dir;
+            sshkeys_priv = user.home;
             sshkeys_priv += "/.ssh/id_rsa";
             if (!ssh2_fs_access_allowed_quiet(sshkeys_priv.c_str(), QSEC_READ,
                     "auto-discovering SSH private key file")) {
@@ -668,7 +716,7 @@ void SSH2Client::setKeysIntern() {
                 return;
             }
             printd(5, "SSH2Client::setKeysIntern() set priv: '%s'\n", sshkeys_priv.c_str());
-            sshkeys_pub = usrpwd->pw_dir;
+            sshkeys_pub = user.home;
             sshkeys_pub += "/.ssh/id_rsa.pub";
             if (!ssh2_fs_access_allowed_quiet(sshkeys_pub.c_str(), QSEC_READ,
                     "auto-discovering SSH public key file")) {
@@ -687,7 +735,7 @@ void SSH2Client::setKeysIntern() {
             auto_key_files = true;
         }
         if (sshuser.empty()) {
-            sshuser = usrpwd->pw_name;
+            sshuser = user.name;
             auto_user = true;
         }
     }
@@ -742,11 +790,19 @@ int SSH2Client::setProcessLogin(bool enable, ExceptionSink* xsink) {
     if (sshkeys_priv.empty() && !explicit_key_data) {
         setKeysIntern();
     }
+    // if the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code,
+    // restore it now that trusted code explicitly enabled process login on this client; if there is no such file (the
+    // user has no home directory, for example), the client still counts as one without the file
+    if (auto_known_hosts_omitted && known_hosts_file.empty()) {
+        setKnownHostsIntern();
+        auto_known_hosts_omitted = known_hosts_file.empty();
+    }
 #ifdef HAVE_PWD_H
     // the SSH agent needs the user name also if there are no key files
     if (sshuser.empty()) {
-        if (struct passwd* usrpwd = getpwuid(getuid())) {
-            sshuser = usrpwd->pw_name;
+        Ssh2ProcessUser user;
+        if (ssh2_get_process_user(user)) {
+            sshuser = user.name;
             auto_user = true;
         }
     }
@@ -801,13 +857,19 @@ void SSH2Client::setKnownHostsIntern() {
     if (getProgram()->getParseOptions() & PO_NO_FILESYSTEM) {
         return;
     }
+    // the process user's ~/.ssh/known_hosts belongs to the host user; omit it for sandboxed callers and remember
+    // that it was omitted so SSH2_HOSTKEY_TOFU_SESSION does not silently weaken verification
+    if (!ssh2_caller_may_use_process_login()) {
+        auto_known_hosts_omitted = true;
+        return;
+    }
 
     // the known_hosts file belongs to the local OS user running the program, not the remote SSH
     // user, so it is resolved independently of sshuser; the file does not need to exist (it will be
     // created on first use with the default SSH2_HOSTKEY_TOFU policy)
-    struct passwd* usrpwd = getpwuid(getuid());
-    if (usrpwd && usrpwd->pw_dir && usrpwd->pw_dir[0]) {
-        known_hosts_file = usrpwd->pw_dir;
+    Ssh2ProcessUser user;
+    if (ssh2_get_process_user(user) && !user.home.empty()) {
+        known_hosts_file = user.home;
         known_hosts_file += "/.ssh/known_hosts";
         printd(5, "SSH2Client::setKnownHostsIntern() set default known_hosts file: '%s'\n", known_hosts_file.c_str());
     }
@@ -936,7 +998,7 @@ int SSH2Client::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
     for (listener_set_t::iterator it = listener_set.begin(); it != listener_set.end(); ) {
         SSH2Listener* sl = *it;
         ++it;
-        sl->cancelUnlocked();
+        sl->cancelUnlocked(timeout_ms);
     }
     listener_set.clear();
 #endif
@@ -944,7 +1006,7 @@ int SSH2Client::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
     // close all open channels; a closed channel is no longer registered, since it can be destroyed at any time
     // afterwards without the lock (its destructor only deregisters an open channel)
     for (channel_set_t::iterator i = channel_set.begin(), e = channel_set.end(); i != e; ++i) {
-        (*i)->closeUnlocked();
+        (*i)->closeUnlocked(timeout_ms);
     }
     channel_set.clear();
 
@@ -961,17 +1023,15 @@ int SSH2Client::disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnec
 
         // close ssh session if not null
         int rc;
-        while ((rc = libssh2_session_disconnect(ssh_session, (char*)"qore program disconnect")) == LIBSSH2_ERROR_EAGAIN) {
+        while (mustRepeatUnlocked(rc = libssh2_session_disconnect(ssh_session, (char*)"qore program disconnect"))) {
             if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, "SSSHCLIENT-DISCONNECT", "SSHClient::disconnect", timeout_ms, true))
                 break;
         }
 
-        while ((rc = libssh2_session_free(ssh_session)) == LIBSSH2_ERROR_EAGAIN) {
-            if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, "SSSHCLIENT-DISCONNECT", "SSHClient::disconnect",
-                    timeout_ms, true)) {
-                // Finish freeing libssh2's session even when graceful network teardown is interrupted.
-                socket.shutdown();
-            }
+        while (mustRepeatUnlocked(rc = libssh2_session_free(ssh_session))) {
+            // a wait that fails shuts the connection down, so that the next call frees libssh2's session
+            waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, "SSSHCLIENT-DISCONNECT", "SSHClient::disconnect",
+                timeout_ms, true);
         }
 
         ssh_session = 0;
@@ -1088,6 +1148,7 @@ int SSH2Client::setKnownHostsFile(const char* path, ExceptionSink* xsink) {
         return -1;
     }
     known_hosts_file = path ? path : "";
+    auto_known_hosts_omitted = false;
     return 0;
 }
 
@@ -1204,6 +1265,7 @@ int SSH2Client::holdSessionDescriptorUnlocked(const char* meth, ExceptionSink* x
         return -1;
     }
     session_fd = fd;
+    shut_repeats = -1;
     return 0;
 }
 
@@ -1333,7 +1395,7 @@ int SSH2Client::tryAgentAuth(int timeout_ms, bool& loggedin, ExceptionSink* xsin
         if (qore_check_cancel(xsink, "SSH2Client::connect")) {
             // the agent must be released before the session it was created from is freed
             agent.reset();
-            disconnectUnlocked(true);
+            disconnectUnlocked(true, timeout_ms);
             return -1;
         }
         int rc;
@@ -1341,7 +1403,7 @@ int SSH2Client::tryAgentAuth(int timeout_ms, bool& loggedin, ExceptionSink* xsin
             if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, SSH2_ERROR, "SSH2Client::connect", timeout_ms)) {
                 // the agent must be released before the session it was created from is freed
                 agent.reset();
-                disconnectUnlocked(true);
+                disconnectUnlocked(true, timeout_ms);
                 return -1;
             }
         }
@@ -1447,18 +1509,19 @@ void SSH2Client::buildAuthPlanUnlocked(const char* userauthlist, ssh2_auth_plan_
     }
 }
 
-int SSH2Client::checkAuthAttemptAccessUnlocked(const Ssh2AuthAttempt& attempt, ExceptionSink* xsink) {
+int SSH2Client::checkAuthAttemptAccessUnlocked(const Ssh2AuthAttempt& attempt, int timeout_ms,
+        ExceptionSink* xsink) {
     if (attempt.kind != Ssh2AuthAttempt::PUBKEY_FILE) {
         return 0;
     }
 
     if (ssh2_check_fs_access(attempt.priv_key.c_str(), QSEC_READ, "reading SSH private key file", xsink)) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         return -1;
     }
     if (!attempt.pub_key.empty()
             && ssh2_check_fs_access(attempt.pub_key.c_str(), QSEC_READ, "reading SSH public key file", xsink)) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         return -1;
     }
     return 0;
@@ -1518,14 +1581,14 @@ int SSH2Client::runAuthAttemptUnlocked(const Ssh2AuthAttempt& attempt, int timeo
             break;
     }
 
-    if (checkAuthAttemptAccessUnlocked(attempt, xsink)) {
+    if (checkAuthAttemptAccessUnlocked(attempt, timeout_ms, xsink)) {
         return -1;
     }
 
     int rc;
     while ((rc = authCallUnlocked(attempt)) == LIBSSH2_ERROR_EAGAIN) {
         if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, SSH2_ERROR, "SSH2Client::connect", timeout_ms)) {
-            disconnectUnlocked(true); // clean up connection
+            disconnectUnlocked(true, timeout_ms); // clean up connection
             return -1;
         }
     }
@@ -1773,7 +1836,7 @@ int SSH2Client::tryProviderAuth(int timeout_ms, bool& loggedin, ExceptionSink* x
 
     for (size_t i = 0, e = candidates->size(); i < e && !loggedin; ++i) {
         if (!(i % 100) && qore_check_cancel(xsink, "SSH2Client::connect")) {
-            disconnectUnlocked(true);
+            disconnectUnlocked(true, timeout_ms);
             return -1;
         }
 
@@ -1794,13 +1857,13 @@ int SSH2Client::tryProviderAuth(int timeout_ms, bool& loggedin, ExceptionSink* x
     return 0;
 }
 
-int SSH2Client::prepareSessionUnlocked(ExceptionSink* xsink) {
+int SSH2Client::prepareSessionUnlocked(int timeout_ms, ExceptionSink* xsink) {
     assert(!ssh_session);
 
     // create a session instance
     ssh_session = libssh2_session_init();
     if (!ssh_session) {
-        disconnectUnlocked(true); // clean up connection
+        disconnectUnlocked(true, timeout_ms); // clean up connection
         xsink && xsink->raiseException(SSH2_ERROR, "error in libssh2_session_init(): %s", strerror(errno));
         return -1;
     }
@@ -1850,7 +1913,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
             // nothing to verify, and no key to report
             return 0;
         }
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "could not retrieve server host key");
         return -1;
     }
@@ -1860,12 +1923,12 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
     // the expected key is checked first, so a key that is not the expected one is refused before the known_hosts
     // file or the host key store is read or written
     if (pinned && checkExpectedHostKeyUnlocked(digest, type_name, xsink)) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         return -1;
     }
     // the host key pin is one more check: a key that matches it must pass all the others as well
     if (!host_key_pin.empty() && checkHostKeyPinUnlocked(host_key_pin, digest, type_name, xsink)) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         return -1;
     }
 
@@ -1876,26 +1939,40 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
             ReferenceHolder<QoreObject> store(host_key_store->objectRefSelf(), xsink);
             if (verifyHostKeyWithStore(*store, hostkey, hostkey_len, hostkey_type, timeout_ms, xsink, require_known,
                     pinned)) {
-                disconnectUnlocked(true);
+                disconnectUnlocked(true, timeout_ms);
                 return -1;
             }
         } else {
         LIBSSH2_KNOWNHOSTS* nh = libssh2_knownhost_init(ssh_session);
         if (!nh) {
-            disconnectUnlocked(true);
+            disconnectUnlocked(true, timeout_ms);
             xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "could not initialize known hosts context");
             return -1;
         }
 
-        // with an expected host key, the policy for unknown keys does not apply, so persistent TOFU needs no file
-        if (known_hosts_file.empty() && host_key_policy == SSH2_HOSTKEY_TOFU && !pinned) {
+        // with an expected host key, the policy for unknown keys does not apply, so persistent TOFU needs no file;
+        // when the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code,
+        // SSH2_HOSTKEY_TOFU_SESSION is also refused until the caller configures a known_hosts file (or explicitly
+        // disables it with setKnownHostsFile("")), a host key store, or an expected host key
+        if (known_hosts_file.empty() && !pinned
+                && (host_key_policy == SSH2_HOSTKEY_TOFU
+                    || (host_key_policy == SSH2_HOSTKEY_TOFU_SESSION && auto_known_hosts_omitted))) {
             libssh2_knownhost_free(nh);
-            disconnectUnlocked(true);
-            xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
-                "host key verification is enabled with persistent TOFU, but no known_hosts file "
-                "is configured; configure a known_hosts file with setKnownHostsFile(), use "
-                "SSH2_HOSTKEY_TOFU_SESSION for explicit session-only trust, or disable "
-                "verification with setVerifyHostKey(False)");
+            disconnectUnlocked(true, timeout_ms);
+            if (host_key_policy == SSH2_HOSTKEY_TOFU_SESSION) {
+                xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
+                    "host key verification is enabled with SSH2_HOSTKEY_TOFU_SESSION, but the default "
+                    "~/.ssh/known_hosts file is not used for sandboxed clients; configure a known_hosts file with "
+                    "setKnownHostsFile(), pass setKnownHostsFile(\"\") to explicitly allow session-only trust without "
+                    "a file, configure a host key store or expected host key, or disable verification with "
+                    "setVerifyHostKey(False)");
+            } else {
+                xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
+                    "host key verification is enabled with persistent TOFU, but no known_hosts file "
+                    "is configured; configure a known_hosts file with setKnownHostsFile(), use "
+                    "SSH2_HOSTKEY_TOFU_SESSION with setKnownHostsFile(\"\") for explicit session-only trust, or "
+                    "disable verification with setVerifyHostKey(False)");
+            }
             return -1;
         }
 
@@ -1905,7 +1982,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
         if (!known_hosts_file.empty()) {
             if (ssh2_check_fs_access(known_hosts_file.c_str(), QSEC_READ, "reading known_hosts file", xsink)) {
                 libssh2_knownhost_free(nh);
-                disconnectUnlocked(true);
+                disconnectUnlocked(true, timeout_ms);
                 return -1;
             }
             struct stat sb;
@@ -1914,7 +1991,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
                     LIBSSH2_KNOWNHOST_FILE_OPENSSH);
                 if (read_rc < 0) {
                     libssh2_knownhost_free(nh);
-                    disconnectUnlocked(true);
+                    disconnectUnlocked(true, timeout_ms);
                     xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
                         "the configured known_hosts file '%s' exists but could not be read or "
                         "parsed (libssh2 error code %d); refusing to connect to avoid bypassing "
@@ -1928,7 +2005,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
                 // known-hosts set would silently bypass host key verification.
                 int stat_errno = errno;
                 libssh2_knownhost_free(nh);
-                disconnectUnlocked(true);
+                disconnectUnlocked(true, timeout_ms);
                 xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
                     "the configured known_hosts file '%s' could not be accessed (%s); refusing "
                     "to connect to avoid bypassing host key verification",
@@ -1971,7 +2048,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
 
         if (check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH) {
             libssh2_knownhost_free(nh);
-            disconnectUnlocked(true);
+            disconnectUnlocked(true, timeout_ms);
             raiseHostKeyMismatchUnlocked(xsink, "known-hosts", digest, type_name, new QoreStringNodeMaker(
                 "host key for '%s:%d' does not match the key in the known hosts file '%s'; "
                 "this could indicate a man-in-the-middle attack",
@@ -1992,7 +2069,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
                     hostkey_len, nullptr, 0, kh_type, nullptr);
                 if (add_rc) {
                     libssh2_knownhost_free(nh);
-                    disconnectUnlocked(true);
+                    disconnectUnlocked(true, timeout_ms);
                     xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
                         "trust-on-first-use: could not record the host key for '%s:%d' (libssh2 "
                         "error code %d)", sshhost.c_str(), sshport, add_rc);
@@ -2004,18 +2081,18 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
                     if (ssh2_check_fs_access(known_hosts_file.c_str(), QSEC_WRITE | QSEC_CREATE,
                                 "writing known_hosts file", xsink)) {
                         libssh2_knownhost_free(nh);
-                        disconnectUnlocked(true);
+                        disconnectUnlocked(true, timeout_ms);
                         return -1;
                     }
                     if (ensure_parent_dir(known_hosts_file.c_str(), xsink)) {
                         if (*xsink) {
                             libssh2_knownhost_free(nh);
-                            disconnectUnlocked(true);
+                            disconnectUnlocked(true, timeout_ms);
                             return -1;
                         }
                         int dir_errno = errno;
                         libssh2_knownhost_free(nh);
-                        disconnectUnlocked(true);
+                        disconnectUnlocked(true, timeout_ms);
                         xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
                             "trust-on-first-use: could not create the directory for the "
                             "known_hosts file '%s' (%s); refusing to connect because the "
@@ -2028,7 +2105,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
                         LIBSSH2_KNOWNHOST_FILE_OPENSSH);
                     if (write_rc) {
                         libssh2_knownhost_free(nh);
-                        disconnectUnlocked(true);
+                        disconnectUnlocked(true, timeout_ms);
                         xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
                             "trust-on-first-use: the host key for '%s:%d' was accepted but could "
                             "not be written to the known_hosts file '%s' (libssh2 error code "
@@ -2044,7 +2121,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
             } else {
                 // REJECT: raise exception
                 libssh2_knownhost_free(nh);
-                disconnectUnlocked(true);
+                disconnectUnlocked(true, timeout_ms);
                 xsink && xsink->raiseException("SSH2-HOSTKEY-UNKNOWN",
                     "host key for '%s:%d' is not in the known hosts file '%s'; "
                     "use addKnownHost(), setHostKeyPolicy(SSH2_HOSTKEY_TOFU) with a configured "
@@ -2055,7 +2132,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
             }
         } else if (check == LIBSSH2_KNOWNHOST_CHECK_FAILURE) {
             libssh2_knownhost_free(nh);
-            disconnectUnlocked(true);
+            disconnectUnlocked(true, timeout_ms);
             xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR", "internal error checking known hosts for '%s:%d'", sshhost.c_str(), sshport);
             return -1;
         }
@@ -2071,7 +2148,7 @@ int SSH2Client::verifyHostKeyUnlocked(int timeout_ms, ExceptionSink* xsink, bool
     // false sense of security; fail closed instead. Verification can be explicitly disabled
     // (e.g. with setVerifyHostKey(False)) to connect against such a libssh2 build.
     if (verify_host_key) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         xsink && xsink->raiseException("SSH2-HOSTKEY-ERROR",
             "host key verification is enabled but this build of the ssh2 module was compiled "
             "against a libssh2 library without the known-host API (libssh2 >= 1.2 is required "
@@ -2281,7 +2358,7 @@ QoreStringNode* SSH2Client::getHostKeyFingerprint() const {
     return presented_host_key_fingerprint.empty() ? nullptr : new QoreStringNode(presented_host_key_fingerprint);
 }
 
-int SSH2Client::checkConnectPreconditionsUnlocked(ExceptionSink* xsink) {
+int SSH2Client::checkConnectPreconditionsUnlocked(int timeout_ms, ExceptionSink* xsink) {
     // a new connection attempt starts here in the blocking and the non-blocking paths: the host key of the last
     // connection is not reported for it, also if it fails before its host key is checked
     presented_host_key_fingerprint.clear();
@@ -2303,7 +2380,7 @@ int SSH2Client::checkConnectPreconditionsUnlocked(ExceptionSink* xsink) {
 
     // force disconnect session if already connected
     if (ssh_session) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
     }
 
     return 0;
@@ -2333,7 +2410,7 @@ int SSH2Client::sshConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const s
         return -1;
     }
 
-    if (checkConnectPreconditionsUnlocked(xsink)) {
+    if (checkConnectPreconditionsUnlocked(timeout_ms, xsink)) {
         return -1;
     }
 
@@ -2343,11 +2420,11 @@ int SSH2Client::sshConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const s
 
     // libssh2 uses the descriptor number itself: keep it open while the session can use it
     if (holdSessionDescriptorUnlocked("SSH2Client::connect", xsink)) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         return -1;
     }
 
-    if (prepareSessionUnlocked(xsink)) {
+    if (prepareSessionUnlocked(timeout_ms, xsink)) {
         return -1;
     }
 
@@ -2356,20 +2433,20 @@ int SSH2Client::sshConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const s
     int rc;
     while ((rc = startupUnlocked()) == LIBSSH2_ERROR_EAGAIN) {
         if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, SSH2_ERROR, "SSH2Client::connect", timeout_ms)) {
-            disconnectUnlocked(true); // clean up connection
+            disconnectUnlocked(true, timeout_ms); // clean up connection
             return -1;
         }
     }
 
     if (rc) {
-        disconnectUnlocked(true); // clean up connection
+        disconnectUnlocked(true, timeout_ms); // clean up connection
         xsink && xsink->raiseException(SSH2_ERROR, "failure establishing SSH session: %d", rc);
         return -1;
     }
 
     // A qualified exchange checks its agreed listener and optional pin before sending credentials or enrolling a key.
     if (check_peer && !check_peer()) {
-        disconnectUnlocked(true);
+        disconnectUnlocked(true, timeout_ms);
         return -1;
     }
 
@@ -2384,7 +2461,7 @@ int SSH2Client::sshConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const s
         userauthlist = libssh2_userauth_list(ssh_session, sshuser.c_str(), sshuser.size());
         if (!userauthlist && libssh2_session_last_errno(ssh_session) == LIBSSH2_ERROR_EAGAIN) {
             if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, SSH2_ERROR, "SSH2Client::connect", timeout_ms)) {
-                disconnectUnlocked(true); // clean up connection
+                disconnectUnlocked(true, timeout_ms); // clean up connection
                 return -1;
             }
             continue;
@@ -2412,7 +2489,7 @@ int SSH2Client::sshConnectUnlocked(int timeout_ms, ExceptionSink* xsink, const s
 
     // could we auth?
     if (!loggedin) {
-        disconnectUnlocked(true); // clean up connection
+        disconnectUnlocked(true, timeout_ms); // clean up connection
         raiseAuthErrorUnlocked(xsink);
         return -1;
     }
@@ -2869,7 +2946,8 @@ QoreObject *SSH2Client::openDirectTcpipChannel(ExceptionSink *xsink, const char 
     static const char *SSH2CLIENT_OPENDIRECTTCPIPCHANNEL_ERROR = "SSH2CLIENT-OPENDIRECTTCPIPCHANNEL-ERROR";
 
     // checked before the lock is taken, as the host name may be resolved
-    if (ssh2_check_tunnel_destination(host, port, xsink)) {
+    std::vector<std::string> addrs;
+    if (ssh2_check_tunnel_destination(host, port, addrs, xsink)) {
         return nullptr;
     }
 
@@ -2882,6 +2960,12 @@ QoreObject *SSH2Client::openDirectTcpipChannel(ExceptionSink *xsink, const char 
 
     BlockingHelper bh(this);
 
+    // the server tries the addresses of a name one after the other; so does this loop with the checked addresses
+    size_t next_addr = 0;
+    if (!addrs.empty()) {
+        host = addrs[next_addr++].c_str();
+    }
+
     LIBSSH2_CHANNEL *channel;
     while (true) {
         channel = libssh2_channel_direct_tcpip_ex(ssh_session, host, port, shost, sport);
@@ -2889,6 +2973,11 @@ QoreObject *SSH2Client::openDirectTcpipChannel(ExceptionSink *xsink, const char 
             if (libssh2_session_last_error(ssh_session, 0, 0, 0) == LIBSSH2_ERROR_EAGAIN) {
                 if (waitSocketUnlocked(xsink, SSH2CLIENT_TIMEOUT, SSH2CLIENT_OPENDIRECTTCPIPCHANNEL_ERROR, "SSH2Client::openDirectTcpipChannel", timeout_ms))
                     return nullptr;
+                continue;
+            }
+            if (next_addr < addrs.size()
+                    && libssh2_session_last_errno(ssh_session) == LIBSSH2_ERROR_CHANNEL_FAILURE) {
+                host = addrs[next_addr++].c_str();
                 continue;
             }
             doSessionErrUnlocked(xsink);
@@ -2977,7 +3066,8 @@ QoreObject *SSH2Client::openDirectStreamLocalChannel(ExceptionSink *xsink, const
 }
 #endif
 
-SSH2Channel* SSH2Client::scpGetChannel(ExceptionSink *xsink, const char *path, int timeout_ms, QoreHashNode *statinfo) {
+SSH2Channel* SSH2Client::scpGetChannel(ExceptionSink *xsink, const char *path, int timeout_ms, QoreHashNode *statinfo,
+        int64* size) {
     static const char *SSH2CLIENT_SCPGET_ERROR = "SSH2CLIENT-SCPGET-ERROR";
 
     AutoLocker al(m);
@@ -3034,6 +3124,9 @@ SSH2Channel* SSH2Client::scpGetChannel(ExceptionSink *xsink, const char *path, i
         map_ssh2_sbuf_to_hash(statinfo, &sb, xsink);
     }
 #endif
+    if (size) {
+        *size = sb.st_size;
+    }
 
     // the channel is registered with the lock held, so a concurrent disconnect closes it with the session
     return registerChannelUnlockedRaw(channel);
@@ -3045,25 +3138,48 @@ QoreObject *SSH2Client::scpGet(ExceptionSink *xsink, const char *path, int timeo
 }
 
 void SSH2Client::scpGet(ExceptionSink *xsink, const char *path, OutputStream *os, int timeout_ms) {
-    std::unique_ptr<SSH2Channel> c(scpGetChannel(xsink, path, timeout_ms, 0));
+    static const char* SSH2CLIENT_SCPGET_ERROR = "SSH2CLIENT-SCPGET-ERROR";
+
+    int64 size = 0;
+    std::unique_ptr<SSH2Channel> c(scpGetChannel(xsink, path, timeout_ms, nullptr, &size));
     if (!c) {
         assert(*xsink);
         return;
     }
     if (!c->sendEof(xsink, timeout_ms)) {
-        qore_offset_t rc;
         char buffer[4096];
-        while (!c->eof(xsink)) {
-            rc = c->read(xsink, buffer, sizeof(buffer), 0, timeout_ms);
-            if (rc > 0) {
-                os->write(buffer, rc, xsink);
-            }
+        while (size > 0) {
+            int64 rc = c->read(xsink, buffer, QORE_MIN((int64)sizeof(buffer), size), 0, timeout_ms);
             if (*xsink) {
-                break;
+                return;
             }
+            if (!rc) {
+                xsink->raiseException(SSH2CLIENT_SCPGET_ERROR, "the server ended the transfer of '%s' " QLLD " bytes "
+                    "before the end of the file", path, size);
+                return;
+            }
+            os->write(buffer, rc, xsink);
+            if (*xsink) {
+                return;
+            }
+            size -= rc;
+        }
+        // the server sends its status after the data: a zero byte, or another one and a message; if it cannot read the
+        // file to its end, it sends other data in place of the rest
+        int64 rc = c->read(xsink, buffer, sizeof(buffer), 0, timeout_ms);
+        if (*xsink) {
+            return;
+        }
+        if (rc && buffer[0]) {
+            QoreString msg(buffer + 1, rc - 1);
+            msg.trim();
+            xsink->raiseException(SSH2CLIENT_SCPGET_ERROR, "the server could not send all of '%s': %s", path, msg.c_str());
+            return;
+        }
+        if (!c->waitEof(xsink, timeout_ms)) {
+            c->waitClosed(xsink, timeout_ms);
         }
     }
-    c->waitClosed(xsink, timeout_ms);
 }
 
 SSH2Channel* SSH2Client::scpPutChannel(ExceptionSink *xsink, const char *path, size_t size, int mode, long mtime, long atime, int timeout_ms) {
@@ -3115,28 +3231,42 @@ void SSH2Client::scpPut(ExceptionSink *xsink, const char *path, InputStream *is,
         return;
     }
 
+    bool complete = true;
     char buffer[4096];
     while (size > 0) {
-        int64 r = is->read(buffer, QORE_MIN(sizeof(buffer), size), xsink);
+        int64 limit = QORE_MIN(sizeof(buffer), size);
+        int64 r = is->read(buffer, limit, xsink);
         if (*xsink) {
+            complete = false;
+            break;
+        }
+        if (r < 0 || r > limit) {
+            xsink->raiseException(SSH2CLIENT_SCPPUT_ERROR, "the input stream says that it read " QLLD " bytes, with a "
+                "limit of " QLLD, r, limit);
+            complete = false;
             break;
         }
         if (r == 0) {
             xsink->raiseException(SSH2CLIENT_SCPPUT_ERROR, "Unexpected end of stream");
+            complete = false;
             break;
         }
         c->write(xsink, buffer, r, 0, timeout_ms);
         if (*xsink) {
+            complete = false;
             break;
         }
         size -= r;
     }
 
-    if (!c->sendEof(xsink, timeout_ms)) {
-        if (!c->waitEof(xsink, timeout_ms)) {
-            c->waitClosed(xsink, timeout_ms);
+    if (complete) {
+        if (!c->sendEof(xsink, timeout_ms)) {
+            if (!c->waitEof(xsink, timeout_ms)) {
+                c->waitClosed(xsink, timeout_ms);
+            }
         }
     }
+    // On failure, let c's destructor close the channel immediately without waiting for the server's end status.
 }
 
 #ifdef _QORE_HAS_SOCKET_PERF_API

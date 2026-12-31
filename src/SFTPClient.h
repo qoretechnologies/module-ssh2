@@ -45,6 +45,9 @@
 DLLLOCAL QoreClass* initSFTPClientClass(QoreNamespace& ns);
 DLLLOCAL extern qore_classid_t CID_SFTP_CLIENT;
 
+//! Returns true if this build can run the verified SFTP exchange for the given endpoint profile
+DLLLOCAL bool ssh2_sftp_exchange_profile_supported(const std::string& profile);
+
 // the mask for user/group/other permissions
 #define SFTP_UGOMASK ((unsigned long)(LIBSSH2_SFTP_S_IRWXU | LIBSSH2_SFTP_S_IRWXG | LIBSSH2_SFTP_S_IRWXO))
 
@@ -62,7 +65,13 @@ private:
     int timeout_ms;
     ExceptionSink* xsink;
 
-    DLLLOCAL int closeIntern();
+    DLLLOCAL int closeIntern(ExceptionSink* close_xsink);
+    DLLLOCAL int closeIntern() {
+        return closeIntern(xsink);
+    }
+
+    //! returns true and raises an exception if the server ended the SFTP service, so that no answer can come
+    DLLLOCAL bool serverClosedChannel();
 
 public:
     DLLLOCAL QSftpHelper(SFTPClient* c, const char* e, const char* m, int to, ExceptionSink* xs) :
@@ -133,11 +142,20 @@ class SFTPClient : public SSH2Client {
 
     friend class QSftpHelper;
     friend class SftpExchange;
+    friend class SftpHardLink;
     // Protected by m: the handles of the operations whose stream callbacks run with m released (get(), put() and
     // the upload of an exchange).  A callback, or another thread while it runs, can disconnect the session: a
     // disconnect closes these handles while the session is still there, and each operation fails when its callback
-    // returns.  An exchange and a poll operation are refused while one runs.
+    // returns.  While any handle here is still open, other SFTP operations and connect() on the client are refused
+    // at once with SFTP-EXCHANGE-BUSY, and isAlive()/isAliveEx() send no request.  An exchange and a poll operation
+    // are refused while any callback runs, even after a disconnect.
     std::vector<QSftpHelper*> stream_callbacks;
+
+    //! Monotonic counter raised at each shutdown, and at each start by connect() (protected by m)
+    uint64_t sftp_session_gen = 0;
+
+    //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed
+    SftpPollOperationPriv* poll_op = nullptr;
 
     //! Registers the handle of an operation for the time its stream callback runs with m released
     /** m is held when it is created and when it is destroyed: declare it before the AutoUnlocker.
@@ -158,33 +176,73 @@ class SFTPClient : public SSH2Client {
         SFTPClient& client;
         QSftpHelper& handle;
     };
+
+    //! Returns true if a transfer stream callback still holds an open SFTP handle on the session
+    DLLLOCAL bool hasActiveStreamCallbackUnlocked() const {
+        for (const QSftpHelper* h : stream_callbacks) {
+            if (*h) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    //! Raises \c SFTP-EXCHANGE-BUSY if a transfer stream callback still owns the session
+    /** @return 0 for OK, -1 if an exception was raised
+    */
+    DLLLOCAL int checkStreamCallbackUnlocked(const char* meth, ExceptionSink* xsink) const {
+        if (hasActiveStreamCallbackUnlocked()) {
+            xsink && xsink->raiseException("SFTP-EXCHANGE-BUSY",
+                "cannot call %s() while a stream callback owns this client", meth);
+            return -1;
+        }
+        return 0;
+    }
+
+    //! Raises an exception if a poll operation or an active transfer stream callback owns the session
+    /** @return 0 for OK, -1 if an exception was raised
+    */
+    DLLLOCAL int checkBusyUnlocked(const char* meth, ExceptionSink* xsink) const {
+        return checkPollOpUnlocked(meth, xsink) || checkStreamCallbackUnlocked(meth, xsink) ? -1 : 0;
+    }
     friend class SftpPollOperationPriv;
 
 protected:
     DLLLOCAL virtual ~SFTPClient();
     DLLLOCAL virtual void deref(ExceptionSink*) override;
 
-    DLLLOCAL bool sftpConnectedUnlocked(ExceptionSink* xsink);
+    //! makes a connection if there is none or if the server has closed it; refused while a poll operation or an active transfer stream callback owns the session
+    /** @param meth the name of the method that is called, for the error
+        @param timeout_ms the time that the server has for each answer
+        @param xsink for the exception
 
-    DLLLOCAL bool sftpConnectedUnlocked() {
-        ExceptionSink xsink;
-        bool rv = sftpConnectedUnlocked(&xsink);
-        xsink.clear();
-        return rv;
+        @return 0 for a connection that answers, -1 if an exception was raised; a connection on which the server does not
+        answer in time is closed and raises \c SFTPCLIENT-TIMEOUT: the next call makes a new one
+    */
+    DLLLOCAL int sftpEnsureConnectedUnlocked(const char* meth, int timeout_ms, ExceptionSink* xsink);
+
+    //! returns true if the server has closed the connection's socket or it has an error; reads and waits for nothing
+    DLLLOCAL bool socketClosedByServerUnlocked() const;
+
+    //! returns true if the server ended the SFTP service while the connection can still be there
+    /** libssh2 asks to wait for an answer in this case, although none can come */
+    DLLLOCAL bool serverClosedSftpUnlocked() const {
+        return sftp_session && libssh2_channel_eof(libssh2_sftp_get_channel(sftp_session));
     }
 
     enum class ExchangePeerStatus { Ready, Unsupported, Failed };
     DLLLOCAL ExchangePeerStatus prepareExchangeUnlocked(const std::string& profile, const std::string& pin,
         int timeout, std::string& fingerprint, ExceptionSink& err);
-    DLLLOCAL QoreListNode* sftpListFullUnlocked(const char* path, int timeout_ms, ExceptionSink* xsink);
+    DLLLOCAL QoreListNode* sftpListFullUnlocked(const char* path, int timeout_ms, int64 max_entries,
+        ExceptionSink* xsink);
     DLLLOCAL QoreStringNode* sftpPathUnlocked();
     DLLLOCAL int sftpConnectUnlocked(int timeout_ms, ExceptionSink* xsink,
         const std::function<bool()>& check_peer = {}, bool require_known = false);
 
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc);
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc, int err,
-            unsigned long serr);
-    DLLLOCAL void doShutdown(int timeout_ms = DEFAULT_TIMEOUT_MS, ExceptionSink* xsink = nullptr);
+            unsigned long serr, const char* err_msg = nullptr);
+    DLLLOCAL void doShutdown(int timeout_ms, ExceptionSink* xsink = nullptr);
 
     //! returns true if \a link_path is a symbolic link on the server resolving to \a target
     /** used to establish out of band whether an \c SSH_FXP_SYMLINK request succeeded; see
@@ -197,7 +255,15 @@ protected:
     DLLLOCAL bool sftpSymlinkResolvesUnlocked(const std::string& link_path, const std::string& target,
             QSftpHelper& qh);
 
-    DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms = DEFAULT_TIMEOUT_MS,
+    //! Opens \a file for upload, trying exclusive create first to track whether this call created the file
+    DLLLOCAL bool sftpOpenForUploadUnlocked(QSftpHelper& qh, const std::string& file, int mode,
+            const char* op_label, bool& created_file);
+
+    //! Removes a partial remote file created by this upload call on failure, keeping the first exception in \a xsink
+    DLLLOCAL void sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::string& file, bool created_file,
+            uint64_t upload_session_gen, int timeout_ms, ExceptionSink* xsink);
+
+    DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms,
         AbstractDisconnectionHelper* adh = nullptr, ExceptionSink* xsink = nullptr) override;
     DLLLOCAL bool sftpIsAliveUnlocked(int timeout_ms, ExceptionSink* xsink);
 
@@ -216,8 +282,6 @@ public:
 
     DLLLOCAL int sftpConnect(int timeout_ms, ExceptionSink* xsink);
 
-    DLLLOCAL bool sftpConnected(ExceptionSink* xsink);
-
     DLLLOCAL bool sftpIsAliveEx(int timeout_ms, ExceptionSink* xsink);
 
     DLLLOCAL bool sftpIsAlive(int timeout_ms) {
@@ -230,7 +294,7 @@ public:
     //DLLLOCAL QoreStringNode* sftpPath(ExceptionSink* xsink);
     DLLLOCAL QoreStringNode* sftpPath();
     DLLLOCAL QoreStringNode* sftpChdir(const char* nwd, int timeout_ms, ExceptionSink* xsink);
-    DLLLOCAL QoreHashNode* sftpList(const char* path, int timeout_ms, ExceptionSink* xsink);
+    DLLLOCAL QoreHashNode* sftpList(const char* path, int timeout_ms, int64 max_entries, ExceptionSink* xsink);
     //! Reserves the client for a non-blocking poll operation
     /** A poll operation drives the session from the caller's thread between waits, so no other
         operation may use the client while one is in progress.
@@ -258,8 +322,8 @@ public:
     }
 
     DLLLOCAL QoreListNode* listExchangeDirectory(const QoreStringNode* path, const QoreStringNode* profile,
-        const QoreStringNode* pin, int64 timeout, ExceptionSink* xsink);
-    DLLLOCAL QoreListNode* sftpListFull(const char* path, int timeout_ms, ExceptionSink* xsink);
+        const QoreStringNode* pin, int64 timeout, int64 max_entries, ExceptionSink* xsink);
+    DLLLOCAL QoreListNode* sftpListFull(const char* path, int timeout_ms, int64 max_entries, ExceptionSink* xsink);
     DLLLOCAL int sftpMkdir(const char* dir, const int mode, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL int sftpRmdir(const char* dir, int timeout_ms, ExceptionSink* xsink);
     DLLLOCAL int sftpRename(const char* from, const char* to, int timeout_ms, ExceptionSink* xsink);

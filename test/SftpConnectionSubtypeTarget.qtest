@@ -501,13 +501,24 @@ class SftpConnectionSubtypeTargetTest inherits QUnit::Test {
         assertTrue(opts.mask.preselected);
         assertTrue(opts.mask.required);
 
-        # 3. the list used by the action and the one of the connection are the same
+        # 3. the options that the action omits are those that the connection sets: it refuses another value for each of
+        #    them, and for no other option
         list<string> omitted = select keys SftpPollerDataProviderBase::ConstructorOptions, !opts.hasKey($1);
         assertEq(sort(action_excluded), sort(omitted));
-%ifndef NoReflection
-        list<string> conn_opts = Class::forName("SftpConnection").getConstant("SubtypeTargetOptions").getValue();
-        assertEq(conn_opts, action_excluded);
-        assertEq(sort(conn_opts), sort(omitted));
-%endif
+        SftpConnection conn = getConnection();
+        list<string> refused;
+        foreach string opt in (keys SftpPollerDataProviderBase::ConstructorOptions) {
+            try {
+                create(conn, {opt: opt == "url" ? "sftp://user@other.example.invalid/x" : "other"});
+            } catch (hash<ExceptionInfo> ex) {
+                # another option can be refused for its value
+                if (ex.desc =~ /uses the connection's server/) {
+                    assertEq("DATA-PROVIDER-ERROR", ex.err);
+                    assertRegex(sprintf("the \"%s\" option", opt), ex.desc);
+                    refused += opt;
+                }
+            }
+        }
+        assertEq(sort(action_excluded), sort(refused));
     }
 }

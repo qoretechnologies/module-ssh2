@@ -239,8 +239,10 @@ nothing sub set_keys(string uri, string key) {
         allowed_sm.setFilesystemDefaultPolicy(allow: True);
         allowed_sm.setNetworkDefaultPolicy(allow: True);
         Program allowed = getProgram(allowed_sm);
-        # the client also has the key, which it uses if it has no agent; an agent is tried first
-        assertEq("agent", allowed.callFunction("connect_client_with_key", uri, key), "an allowed agent is used");
+        # a client created by sandboxed code never uses the process user's agent, even under an allow-all sandbox;
+        # it authenticates with its explicit key instead
+        assertEq("publickey", allowed.callFunction("connect_client_with_key", uri, key),
+            "sandboxed code's own client does not use the process user's agent even under an allow-all sandbox");
 
         SandboxManager denied_sm();
         denied_sm.setFilesystemDefaultPolicy(allow: True);

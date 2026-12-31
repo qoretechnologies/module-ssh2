@@ -5,6 +5,7 @@
 from pathlib import Path
 import hashlib
 import os
+import signal
 import struct
 import subprocess
 import sys
@@ -40,9 +41,29 @@ def string(data):
     return data[4:4 + size], data[4 + size:]
 
 
+def hardlink(request):
+    return request[0] == 200 and string(request[5:])[0] == b"hardlink@openssh.com"
+
+
+def step_of(request):
+    """The step of a publication that a request belongs to."""
+    if hardlink(request):
+        return "link"
+    return {6: "write", 13: "remove", 200: "rename"}.get(request[0])
+
+
 def forward(server, req):
     send(server.stdin, req)
     return packet(server.stdout)
+
+
+def kill_connection():
+    """End the sshd process of this session, which the test's own server started for it."""
+    pid = os.getppid()
+    while not Path(f"/proc/{pid}/comm").read_text().startswith("sshd"):
+        # a shell between sshd and this process
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    os.kill(pid, signal.SIGKILL)
 
 
 def serve(server):
@@ -52,6 +73,18 @@ def serve(server):
         operation = request[0]
         fault_file = root / "fault"
         fault = fault_file.read_text() if fault_file.exists() else ""
+        # "silent-<step>-before" or "-after": from this step on nothing is answered, before or after the server has done
+        # it; with "cut-", sshd does not answer either, as nothing arrives there any more
+        how, _, when = fault.partition("-")
+        if how in ("silent", "cut") and when.rpartition("-")[0] == step_of(request):
+            if when.endswith("-after"):
+                forward(server, request)
+            if how == "cut":
+                (root / "relay-hold").write_bytes(b"hold")
+                (root / "relay-held").read_bytes()
+            # until the client has given up the connection
+            sys.stdin.buffer.read()
+            return
         if fault == "no-replace" and operation in (3, 13, 18):
             def mapped(path):
                 parent, name = os.fsdecode(path).rsplit("/", 1)
@@ -73,6 +106,44 @@ def serve(server):
                 reply = status(request, 0)
             except FileExistsError:
                 reply = status(request, 4)
+        elif hardlink(request) and fault == "lose-link":
+            # the channel ends before the server gets the request
+            return
+        elif hardlink(request) and fault == "drop-link":
+            # the channel ends after the server has created the link
+            forward(server, request)
+            return
+        elif hardlink(request) and fault == "kill-link":
+            # the server has created the link, then the whole connection breaks before the answer
+            forward(server, request)
+            kill_connection()
+            return
+        elif hardlink(request) and fault.startswith("lost-link-"):
+            # the server creates the link, but reports that it has lost a connection of its own
+            forward(server, request)
+            reply = status(request, int(fault[10:]))
+        elif hardlink(request) and fault == "bad-reply":
+            # an answer to another request
+            forward(server, request)
+            reply = status(b"\0\xff\xff\xff\xff", 0)
+        elif hardlink(request) and fault.startswith("no-links-"):
+            # a file system without hard links; an existing name is reported first
+            target, _ = string(string(string(request[5:])[1])[1])
+            reply = status(request, 4 if os.path.lexists(target) else int(fault[9:]))
+        elif hardlink(request) and fault in ("link-error", "link-error-drop") and not request.endswith(b".link"):
+            reply = status(request, 4)
+        elif operation == 1 and fault in ("hold-close", "hold-close-tell"):
+            # from now on the server gets nothing more: the client has the version, but no answer to its next request
+            reply = forward(server, request)
+            (root / "relay-hold").write_bytes(b"tell" if fault.endswith("tell") else b"hold")
+            (root / "relay-held").read_bytes()
+        elif operation == 13 and fault == "kill-remove":
+            # the whole connection breaks when the client removes the stage
+            kill_connection()
+            return
+        elif operation == 7 and fault == "link-error-drop":
+            # the connection ends when the client looks at the final path
+            return
         elif operation == 6 and fault == "write-error":
             reply = status(request, 4)
         else:
@@ -84,6 +155,8 @@ def serve(server):
                          + struct.pack(">III", 0, 4, 0o100600))
             elif operation == 1 and fault == "no-extension":
                 reply = reply[:5]
+            elif operation == 1 and fault == "no-hardlink":
+                reply = reply.replace(b"hardlink@", b"hardlinx@")
             elif operation == 4 and fault == "stall-close":
                 # Wait for the client to abandon the transport after the missing acknowledgement.
                 sys.stdin.buffer.read()

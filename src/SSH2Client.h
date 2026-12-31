@@ -52,6 +52,7 @@
 
 // for maximum SSH2 performance, a 32K buffer is needed
 #define QSSH2_BUFSIZE 32768
+#define QSSH2_SFTP_WRITE_CHUNK_SIZE (256 * 1024)
 
 // the buffer of an SFTP read of a whole file: libssh2 asks for up to four times the buffer ahead, so the size sets
 // how much data is in flight on a link with a long round trip; sftp_read() returns the data that has arrived
@@ -201,6 +202,7 @@ class SSH2Client : public AbstractPollableIoObjectBase {
     friend class BlockingHelper;
     friend class SFTPClient;
     friend class SftpExchange;
+    friend class SftpHardLink;
     friend class SftpPollOperationPriv;
 
 private:
@@ -256,9 +258,12 @@ private:
     bool explicit_key_files;
     bool explicit_key_data;
     bool auto_key_files;
+    // true if the automatic ~/.ssh/known_hosts file was omitted because the client was created by sandboxed code
+    bool auto_known_hosts_omitted = false;
     // whether the client can log in with the name, key files and SSH agent of the user running the process; the
-    // process-wide default when the client was created, or the value given to setProcessLogin()
-    bool process_login = ssh2_get_default_process_login();
+    // process-wide default when the client was created (never enabled by default for sandboxed callers), or the value
+    // given to setProcessLogin()
+    bool process_login = ssh2_get_default_process_login() && ssh2_caller_may_use_process_login();
     //! if process_login applies only to the current user name: trusted code allowed it for a client of sandboxed code
     bool process_login_fixed_user = false;
     //! if process_login was allowed with setProcessLogin(), and is not only the default of the process
@@ -301,6 +306,12 @@ protected:
     //! the descriptor that session_fd_hold holds, which the session is given; -1 if there is none
     int session_fd = -1;
 
+    //! how often a call that frees something was repeated after the connection was shut down; -1 if it was not
+    int shut_repeats = -1;
+
+    //! the most repetitions after the shutdown of a connection; libssh2 needs at most one for each object
+    static constexpr int MaxShutRepeats = 1000;
+
     /*
         * close session/connection
         * free resources
@@ -328,6 +339,36 @@ protected:
     */
     DLLLOCAL int holdSessionDescriptorUnlocked(const char* meth, ExceptionSink* xsink);
 
+    //! shuts the connection down, so that libssh2 reads the end of the connection and never waits for the server again
+    /** It uses the descriptor that libssh2 uses, which the session's hold keeps open.  QoreSocket::shutdown() does not
+        do: the async I/O controller makes that call while the calling thread waits for it, and a thread that has been
+        cancelled does not wait, so that the connection can still be up when it returns; a libssh2 call that is
+        repeated until it is done would then never end.
+    */
+    DLLLOCAL void shutdownTransportUnlocked() {
+        if (session_fd >= 0) {
+#ifdef SHUT_RDWR
+            ::shutdown(session_fd, SHUT_RDWR);
+#else
+            ::shutdown(session_fd, SD_BOTH);
+#endif
+            if (shut_repeats < 0) {
+                shut_repeats = 0;
+            }
+        }
+    }
+
+    //! returns true if a libssh2 call that frees something must be repeated
+    /** A call on a connection that has been shut down does not have to wait, as libssh2 reads the connection's end.
+        If it says so nevertheless, the call is given up after \c MaxShutRepeats repetitions for the connection, and
+        libssh2 keeps the object: the thread must not go on forever with the client locked.
+
+        @param rc the return code of the call
+    */
+    DLLLOCAL bool mustRepeatUnlocked(int rc) {
+        return rc == LIBSSH2_ERROR_EAGAIN && (shut_repeats < 0 || ++shut_repeats <= MaxShutRepeats);
+    }
+
     //! closes the socket and releases the session's hold of its descriptor
     /** must only be called once no libssh2 session uses the descriptor any more
     */
@@ -336,6 +377,7 @@ protected:
         // the descriptor is closed now, unless the async I/O controller still has it registered
         session_fd_hold.reset();
         session_fd = -1;
+        shut_repeats = -1;
     }
     DLLLOCAL int sshConnectedUnlocked();
     DLLLOCAL bool sshSessionActiveUnlocked() const {
@@ -382,14 +424,14 @@ protected:
 
         @return 0 for OK, -1 if an exception was raised
     */
-    DLLLOCAL int checkConnectPreconditionsUnlocked(ExceptionSink* xsink);
+    DLLLOCAL int checkConnectPreconditionsUnlocked(int timeout_ms, ExceptionSink* xsink);
 
     //! validates the configuration and establishes the libssh2 session before the handshake
     /** does not perform any I/O on the SSH socket
 
         @return 0 for OK, -1 if an exception was raised
     */
-    DLLLOCAL int prepareSessionUnlocked(ExceptionSink* xsink);
+    DLLLOCAL int prepareSessionUnlocked(int timeout_ms, ExceptionSink* xsink);
 
     //! verifies the server's host key according to the configured policy
     /** performs no I/O on the SSH socket; may call %Qore code if a host key store is configured
@@ -419,7 +461,7 @@ protected:
     //! enforces sandboxing restrictions for the given authentication attempt
     /** @return 0 for OK, -1 if an exception was raised (the connection is closed in this case)
     */
-    DLLLOCAL int checkAuthAttemptAccessUnlocked(const Ssh2AuthAttempt& attempt, ExceptionSink* xsink);
+    DLLLOCAL int checkAuthAttemptAccessUnlocked(const Ssh2AuthAttempt& attempt, int timeout_ms, ExceptionSink* xsink);
 
     //! makes a single non-blocking libssh2 authentication call for the given attempt
     /** only valid for attempts that map to a single libssh2 call (i.e. not \c AGENT or
@@ -542,36 +584,81 @@ protected:
             libssh2_session_set_blocking(ssh_session, (int)block);
     }
 
-    DLLLOCAL int waitSocketUnlocked(ExceptionSink* xsink, const char *toerr, const char *err, const char* m, int timeout_ms = DEFAULT_TIMEOUT_MS, bool in_disconnect = false, AbstractDisconnectionHelper* adh = 0) {
+    //! waits for the socket; closes the connection and raises an exception if the server does not answer in time
+    /** The timeout is the time that the server has for its next answer.  A connection that did not give one in time is
+        lost: it is shut down before anything is closed, so that libssh2 releases its handles, channels and session
+        without waiting for the server again, and the caller returns within one timeout after the last answer.
+
+        @param toerr the code of the exception for a timeout
+        @param err the code of the exception for an error of the wait
+        @param m the method for the exception's description
+        @param in_disconnect the caller closes something: the connection is shut down, and the caller frees the rest
+        @param adh the operation whose handle must be closed before the connection
+
+        @return 0 if the socket is ready, -1 if not (the connection has been shut down)
+    */
+    DLLLOCAL int waitSocketUnlocked(ExceptionSink* xsink, const char* toerr, const char* err, const char* m,
+            int timeout_ms = DEFAULT_TIMEOUT_MS, bool in_disconnect = false,
+            AbstractDisconnectionHelper* adh = nullptr) {
         // check for I/O interrupt before waiting (skip during disconnect to ensure cleanup)
         if (!in_disconnect && xsink && qore_check_cancel(xsink, m)) {
-            disconnectUnlocked(true, timeout_ms > DEFAULT_TIMEOUT_MS ? timeout_ms : DEFAULT_TIMEOUT_MS, adh, xsink);
+            closeLostConnectionUnlocked(timeout_ms, adh, xsink);
             return -1;
         }
 
         int rc = waitSocketUnlocked(timeout_ms);
+        if (rc > 0) {
+            return 0;
+        }
         int wait_errno = errno;
         // asyncIoWait reports cancellation as a failed wait and discards its private
         // exception. Preserve the pending cancellation and its reason for this caller.
-        if (rc <= 0 && !in_disconnect && xsink && qore_check_cancel(xsink, m)) {
-            disconnectUnlocked(true, timeout_ms > DEFAULT_TIMEOUT_MS ? timeout_ms : DEFAULT_TIMEOUT_MS, adh, xsink);
-            return -1;
+        if (in_disconnect || !xsink || !qore_check_cancel(xsink, m)) {
+            if (xsink) {
+                if (!rc) {
+                    xsink->raiseException(toerr, "network timeout after %dms in %s(); closing connection", timeout_ms,
+                        m);
+                } else {
+                    xsink->raiseErrnoException(err, wait_errno, "error waiting for network (timeout: %dms) in %s(); "
+                        "closing connection", timeout_ms, m);
+                }
+            }
         }
-        if (!rc) {
-            if (xsink)
-                xsink->raiseException(toerr, "network timeout after %dms in %s(); closing connection", timeout_ms, m);
-            if (!in_disconnect)
-                disconnectUnlocked(true, timeout_ms > DEFAULT_TIMEOUT_MS ? timeout_ms : DEFAULT_TIMEOUT_MS, adh, xsink);
-            return -1;
+        if (in_disconnect) {
+            shutdownTransportUnlocked();
+        } else {
+            closeLostConnectionUnlocked(timeout_ms, adh, xsink);
         }
-        if (rc < 0) {
-            if (xsink)
-                xsink->raiseErrnoException(err, wait_errno, "error waiting for network (timeout: %dms) in %s(); closing connection", timeout_ms, m);
-            if (!in_disconnect)
-                disconnectUnlocked(true, timeout_ms > DEFAULT_TIMEOUT_MS ? timeout_ms : DEFAULT_TIMEOUT_MS, adh, xsink);
-            return -1;
+        return -1;
+    }
+
+    //! closes a connection on which the server does not answer any more, without waiting for it
+    /** @param timeout_ms the timeout of the operation; no wait uses it up, as the socket is shut down first
+        @param adh the operation whose handle must be closed before the connection
+    */
+    DLLLOCAL void closeLostConnectionUnlocked(int timeout_ms, AbstractDisconnectionHelper* adh,
+            ExceptionSink* xsink) {
+        shutdownTransportUnlocked();
+        disconnectUnlocked(true, timeout_ms, adh, xsink);
+    }
+
+    //! calls a libssh2 function that frees something until it is done
+    /** It is called in non-blocking mode: in blocking mode, libssh2 waits for the server without a limit.  If the
+        server does not answer in time, the connection is shut down, and libssh2 frees the object without it.
+
+        @param release the call; it returns LIBSSH2_ERROR_EAGAIN if it has to be repeated
+        @param timeout_ms the time that the server has for each answer
+    */
+    template <typename F>
+    DLLLOCAL void releaseUnlocked(F release, int timeout_ms) {
+        const bool blocking = ssh_session && libssh2_session_get_blocking(ssh_session);
+        setBlockingUnlocked(false);
+        while (mustRepeatUnlocked(release())) {
+            if (waitSocketUnlocked(timeout_ms) <= 0) {
+                shutdownTransportUnlocked();
+            }
         }
-        return 0;
+        setBlockingUnlocked(blocking);
     }
 
     DLLLOCAL int waitSocketUnlocked(int timeout_ms) const {
@@ -585,10 +672,16 @@ protected:
     DLLLOCAL QoreObject *registerChannelUnlocked(LIBSSH2_CHANNEL *channel);
     DLLLOCAL SSH2Channel *registerChannelUnlockedRaw(LIBSSH2_CHANNEL *channel);
 
-    DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms = DEFAULT_TIMEOUT_MS, AbstractDisconnectionHelper* adh = 0, ExceptionSink* xsink = 0);
+    //! closes the connection and everything that uses it
+    /** @param timeout_ms the time that the server has for each answer; there is no default, so that every caller gives
+        the limit of its own call
+    */
+    DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms, AbstractDisconnectionHelper* adh = nullptr,
+        ExceptionSink* xsink = nullptr);
 
     //! opens an SCP channel to retrieve a file; returns the registered channel or nullptr if an exception was raised
-    DLLLOCAL SSH2Channel* scpGetChannel(ExceptionSink *xsink, const char *path, int timeout_ms = -1, QoreHashNode *statinfo = 0);
+    DLLLOCAL SSH2Channel* scpGetChannel(ExceptionSink *xsink, const char *path, int timeout_ms = -1,
+        QoreHashNode *statinfo = 0, int64* size = nullptr);
     //! opens an SCP channel to send a file; returns the registered channel or nullptr if an exception was raised
     DLLLOCAL SSH2Channel* scpPutChannel(ExceptionSink *xsink, const char *path, size_t size, int mode = 0644, long mtime = 0, long atime = 0, int timeout_ms = -1);
 
@@ -940,16 +1033,22 @@ public:
     DLLLOCAL void clearStats();
 };
 
+//! sets the session to non-blocking mode and restores the mode that it had
+/** A poll operation on the same client keeps the session in non-blocking mode between its steps
+*/
 class BlockingHelper {
 protected:
     SSH2Client* client;
+    //! the mode of the session before; a session that is created meanwhile gets blocking mode
+    const bool blocking;
 
 public:
-    DLLLOCAL BlockingHelper(SSH2Client* n_client) : client(n_client) {
+    DLLLOCAL BlockingHelper(SSH2Client* n_client) : client(n_client),
+        blocking(!client->ssh_session || libssh2_session_get_blocking(client->ssh_session)) {
         client->setBlockingUnlocked(false);
     }
     DLLLOCAL ~BlockingHelper() {
-        client->setBlockingUnlocked(true);
+        client->setBlockingUnlocked(blocking);
     }
 };
 

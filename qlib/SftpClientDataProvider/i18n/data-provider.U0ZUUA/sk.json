@@ -296,8 +296,8 @@
           "message": "Odošle súbor na SFTP server"
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.desc": {
-          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` for replacement or `hosted-immutable` for enforced no-replace. Reconcile an `indeterminate` receipt before retrying.",
-          "message": "Pred zverejnením súkromného pracovného súboru overte dĺžku a voliteľný odtlačok od producenta. Na nahradenie zvoľte `openssh-posix`, na vynútený zákaz nahradenia `hosted-immutable`. Pri výsledku `indeterminate` pred opakovaním overte stav."
+          "source": "Verify the length and optional producer digest before committing a private stage. Select `openssh-posix` to replace an existing file, or to refuse it with `no-replace`, or `hosted-immutable` for files that no one can replace. Reconcile an `indeterminate` receipt before retrying.",
+          "message": "Pred zverejnením súkromného pracovného súboru overte dĺžku a voliteľný odtlačok od producenta. Zvoľte `openssh-posix`, ak chcete existujúci súbor nahradiť alebo jeho nahradenie odmietnuť pomocou `no-replace`, alebo `hosted-immutable` pre súbory, ktoré nemôže nahradiť nikto. Pri výsledku `indeterminate` pred opakovaním overte stav."
         },
         "app.U0ZUUA.action.cHVibGlzaC12ZXJpZmllZA.display_name": {
           "source": "Publish verified file",

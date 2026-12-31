@@ -29,10 +29,9 @@
 
 %requires(reexport) ssh2 >= 2.2
 %requires(reexport) ConnectionProvider >= 1.4
-%requires SftpPollerUtil >= 1.7
 
 module Ssh2Connections {
-    version = "2.2";
+    version = "2.2.1";
     desc = "user module for providing SSH2 connections";
     author = "David Nichols <david@qore.org>";
     url = "http://qore.org";
@@ -73,7 +72,9 @@ module Ssh2Connections {
     verification by default. An explicit value overrides the default for that connection.
     Set <tt>host_key_policy</tt> to <tt>reject</tt>, <tt>tofu</tt>, or <tt>tofu-session</tt>.
     An omitted <tt>known_hosts</tt> inherits the configured path, normally the local user's
-    <tt>~/.ssh/known_hosts</tt>. An empty string disables the path for this connection.
+    <tt>~/.ssh/known_hosts</tt> (for unsandboxed code; clients created by sandboxed code do not inherit
+    <tt>~/.ssh/known_hosts</tt> unless trusted host code enables process login on the connection). An empty string
+    disables the path for this connection.
     See @ref host_key_verification_bp for policy behavior and @ref embedding_multitenant for process defaults.
 
     The <tt>expected_host_key</tt> option pins the connection to one host key without a known_hosts file: an
@@ -112,10 +113,9 @@ module Ssh2Connections {
 
 /** @page ssh2connectionsreleasenotes Ssh2Connections Release Notes
 
-    @section ssh2connections_v2_2 Ssh2Connections v2.2
-    - @ref Ssh2Connections::SftpConnection "SftpConnection" now shares
-      @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions" with the \c "sftp-file-event" action
-      so the connection and the action use the same list of connection-owned options
+    @section ssh2connections_v2_2_1 Ssh2Connections v2.2.1
+    - the module no longer loads the SftpPollerUtil module, which creates data types when it is loaded: the sequence of
+      data provider type IDs can be set after this module has been loaded
       (<a href="https://github.com/qoretechnologies/qore/issues/10390">qore issue 10390</a>)
 
     @section ssh2connections_v2_1 Ssh2Connections v2.1
@@ -455,7 +455,7 @@ public class Ssh2ClientConnection inherits AbstractSsh2Connection {
                         "empty string, no known_hosts file is configured; if not set, "
                         "the ssh2 module default applies (normally the local user's "
                         "~/.ssh/known_hosts file, unless the embedding application has changed or "
-                        "disabled the module default)",
+                        "disabled the module default; code in a sandbox gets no file by default)",
                 },
                 "host_key_policy": <ConnectionOptionInfo>{
                     "display_name": "Host key policy",
@@ -656,12 +656,6 @@ public class SftpConnection inherits AbstractSsh2Connection {
     }
 
     private {
-        #! The data provider subtype options that name the connection's server, directory, login, key and host key checks
-        /** The connection's values for them always win (module-ssh2 issue 133); shared with the \c "sftp-file-event"
-            action via @ref SftpPoller::SubtypeTargetOptions "SftpPoller::SubtypeTargetOptions" (qore issue 10390)
-        */
-        const SubtypeTargetOptions = SftpPoller::SubtypeTargetOptions;
-
         #! The default SSH port
         const DefaultPort = 22;
 
@@ -791,7 +785,7 @@ public class SftpConnection inherits AbstractSsh2Connection {
         # shadow them in its own initialization expression
         hash<auto> dp_opts = {
             "keepalive_interval": self.opts.keepalive_interval,
-        } + getSubtypeOptions(subtype_info{subtype}, constructor_options - SubtypeTargetOptions) + target;
+        } + getSubtypeOptions(subtype_info{subtype}, constructor_options - keys target) + target;
         # the connection's limit of a file read into memory, if it has one, holds for the data provider too
         if (exists self.opts.max_response_body_size) {
             dp_opts.max_response_body_size = self.opts.max_response_body_size;
@@ -818,6 +812,10 @@ public class SftpConnection inherits AbstractSsh2Connection {
     }
 
     #! Returns the connection's values of the data provider subtype options that name its target and checks
+    /** The connection's values for them always win (module-ssh2 issue 133).  The keys are the options in
+        \c SftpPoller::SubtypeTargetOptions, which the \c "sftp-file-event" action does not offer (qore issue 10390):
+        the SftpPollerUtil module is not loaded for the list, as it creates data types when it is loaded
+    */
     private:internal hash<auto> getSubtypeTargetOptions() {
         return {
             "url": url,
@@ -832,7 +830,7 @@ public class SftpConnection inherits AbstractSsh2Connection {
 
     #! Refuses data provider subtype options that name another target or check than the connection's
     private:internal checkSubtypeTarget(string subtype, *hash<auto> constructor_options, hash<auto> target) {
-        foreach string key in (SubtypeTargetOptions) {
+        foreach string key in (keys target) {
             if (key == "url" || !constructor_options.hasKey(key)) {
                 continue;
             }

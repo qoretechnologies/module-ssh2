@@ -56,6 +56,11 @@ void SSH2Channel::destructor() {
     }
 }
 
+void SSH2Channel::closeUnlocked(int timeout_ms) {
+    parent->releaseUnlocked([this] () { return libssh2_channel_free(channel); }, timeout_ms);
+    channel = nullptr;
+}
+
 int SSH2Channel::setenv(const char *name, const char *value, int timeout_ms, ExceptionSink *xsink) {
     AutoLocker al(parent->m);
     if (check_open(xsink))
@@ -424,6 +429,11 @@ qore_size_t SSH2Channel::read(ExceptionSink *xsink, void *buffer, qore_size_t si
             return rc;
         }
 
+        // nothing arrives after the end of the data
+        if (!rc && libssh2_channel_eof(channel)) {
+            return 0;
+        }
+
         if (!rc || rc == LIBSSH2_ERROR_EAGAIN) {
             rc = parent->waitSocketUnlocked(timeout_ms);
             if (!rc) {
@@ -468,8 +478,10 @@ qore_size_t SSH2Channel::write(ExceptionSink *xsink, const void *buf, qore_size_
             }
         }
 
-        if (rc < 0)
-        parent->doSessionErrUnlocked(xsink);
+        if (rc < 0) {
+            parent->doSessionErrUnlocked(xsink);
+            return -1;
+        }
 
         b_sent += rc;
         if (b_sent >= buflen)
@@ -727,6 +739,11 @@ int SSH2Channel::sendSignal(const char* signal_name, ExceptionSink* xsink, int t
 int SSH2Channel::requestAuthAgent(ExceptionSink* xsink, int timeout_ms) {
     AutoLocker al(parent->m);
     if (check_open(xsink)) {
+        return -1;
+    }
+    if (!parent->process_login) {
+        xsink->raiseException("PERMISSION-DENIED", "SSH agent forwarding is not allowed when process login is "
+            "disabled");
         return -1;
     }
 

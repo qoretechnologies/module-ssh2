@@ -233,7 +233,8 @@ hash<Ssh2ConnectionInfo> SSH2Client::info() [flags=CONSTANT] {
 /** @par Example:
     @code{.py} SSH2Channel chan = ssh2client.openSessionChannel(30s); @endcode
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CLIENT-NOT-CONNECTED client is not connected
     @throw SSH2CLIENT-TIMEOUT timeout opening channel
@@ -251,7 +252,8 @@ SSH2Channel SSH2Client::openSessionChannel(timeout timeout = 60s) [flags=NAMED_A
     @param port the port number on the remote host to connect to
     @param source_host the host name to report as the source of the connection
     @param source_port the port number to report as the source of the connection
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CLIENT-OPENDIRECTTCPIPCHANNEL-ERROR port number for forwarded channel as second argument cannot be zero; source port number as fourth argument cannot be zero
     @throw SSH2CLIENT-NOT-CONNECTED client is not connected
@@ -261,7 +263,11 @@ SSH2Channel SSH2Client::openSessionChannel(timeout timeout = 60s) [flags=NAMED_A
 
     @note The SSH server makes the connection, so it can reach destinations that the calling code could not connect
     to; as with a connection through a proxy, a network sandbox of the calling code must allow the destination as
-    well as the SSH server: \a host is resolved locally and every address it resolves to must be allowed
+    well as the SSH server: \a host is resolved locally and every address it resolves to must be allowed; the SSH
+    server then gets these addresses, one after the other until it can connect to one, and not the name.  Each address
+    is a request of its own, for whose answer the server has the \a timeout.  With a network sandbox, an IPv6 address
+    with a scope (<tt>fe80::1\%eth0</tt>) is not accepted: the scope would be one of the server, and the lookup on
+    the client refuses it with \c QOREADDRINFO-GETINFO-ERROR
 
     @since ssh2 2.0 the destination is checked against the network sandbox of the calling code
  */
@@ -288,7 +294,8 @@ SSH2Channel SSH2Client::openDirectTcpipChannel(string host, softint port, string
     @param socket_path the path to the Unix domain socket on the remote host
     @param source_host the host name to report as the source of the connection
     @param source_port the port number to report as the source of the connection
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CLIENT-NOT-CONNECTED client is not connected
     @throw SSH2CLIENT-TIMEOUT timeout opening channel
@@ -319,7 +326,8 @@ hash<Ssh2StatInfo> info;
 SS2Channel chan = ssh2client.scpGet("/tmp/file.txt", 30s, \info); @endcode
 
     @param path the path of the remote file to get
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
     @param stat_info an optional reference to an Ssh2StatInfo hash for file status info with the following keys:
     - \c "mode": the file's mode
     - \c "permissions": a string of the file's mode (ex: \c "drwxr-xr-x")
@@ -352,11 +360,13 @@ SSH2Channel SSH2Client::scpGet(string path, timeout timeout = 60s, *reference<ha
 
     @param path the path of the remote file to get
     @param output_stream the output stream
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CLIENT-NOT-CONNECTED client is not connected
     @throw SSH2CLIENT-TIMEOUT timeout opening channel
     @throw SSH2-ERROR error opening channel
+    @throw SSH2CLIENT-SCPGET-ERROR the server could not send the whole file
 
     @since ssh2 1.1
  */
@@ -373,7 +383,8 @@ nothing SSH2Client::scpGet(string path, Qore::OutputStream[OutputStream] output_
     @param mode the file's mode on the remote machine
     @param modified_time the file's last modified time to create on the remote machine
     @param access_time the file's last access time to create on the remote machine
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return an SSH2Channel object is returned to use to send the file's data
 
@@ -398,13 +409,18 @@ SSH2Channel SSH2Client::scpPut(string remote_path, softint size, softint mode = 
 /** @par Example:
     @code{.py} ssh2client.scpPut("/tmp/file.txt", inputStream, size, 0644, 2010-12-25, 2010-12-25, 30s); @endcode
 
+    If reading from \a input_stream fails, the stream ends before \a size bytes are read, or writing to the channel
+    fails, this method stops writing, closes the channel without waiting for the server's end-of-transfer status, and
+    raises the error to the caller; a partial file may remain on the remote server.
+
     @param remote_path the path of the file to save on the remote server
     @param input_stream the input stream to read from
     @param size the size of the file to send; this parameter is required
     @param mode the file's mode on the remote machine
     @param modified_time the file's last modified time to create on the remote machine
     @param access_time the file's last access time to create on the remote machine
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SSH2CLIENT-NOT-CONNECTED client is not connected
     @throw SSH2CLIENT-TIMEOUT timeout opening channel
@@ -442,7 +458,8 @@ SSH2Channel chan = listener.accept(60s);
     @param host the host/address on the remote server to bind to (e.g. "0.0.0.0" for all interfaces, "127.0.0.1" for loopback)
     @param port the port number to listen on; pass 0 to let the server choose an available port
     @param queue_maxsize the maximum number of pending connections to queue
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @return an SSH2Listener object for accepting forwarded connections
 

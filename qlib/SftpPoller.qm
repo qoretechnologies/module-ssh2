@@ -1858,7 +1858,7 @@ public class SftpPollerDataProviderBase inherits DataProvider::AbstractDataProvi
                     "can be prefixed with '$' in the path; if set to an empty string, no known_hosts file is "
                     "configured; if not set, the ssh2 module default applies (normally the local user's "
                     "~/.ssh/known_hosts file, unless the embedding application has changed or disabled the "
-                    "module default)",
+                    "module default; code in a sandbox gets no file by default)",
             },
 
             "host_key_policy": <DataProviderOptionInfo>{

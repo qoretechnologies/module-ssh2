@@ -1,0 +1,646 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+
+%requires qore >= 3.0
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+%requires ssh2 >= 2.4
+%requires QUnit
+%requires Util
+%requires FsUtil
+%requires Ssh2Connections
+
+%no-child-restrictions
+
+%exec-class Ssh2SandboxProcessLoginTest
+
+const TenantCode = "%modern
+%requires ssh2
+%requires Ssh2Connections
+
+hash<auto> sub inspect_new(string cls, string url) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    hash<auto> info = sc.info();
+    return {
+        \"process_login\": sc.getProcessLogin(),
+        \"user\": sc.getUser(),
+        \"keyfile_priv\": info.keyfile_priv,
+        \"keyfile_pub\": info.keyfile_pub,
+        \"known_hosts\": sc.getKnownHostsFile(),
+    };
+}
+
+hash<auto> sub inspect_conn(string cls, string url) {
+    AbstractSsh2Connection conn = cls == \"SftpConnection\"
+        ? new SftpConnection({\"name\": \"t\", \"url\": url})
+        : new Ssh2ClientConnection({\"name\": \"t\", \"url\": url});
+    SSH2Base sc = conn.get(False);
+    return {
+        \"process_login\": sc.getProcessLogin(),
+        \"user\": sc.getUser(),
+        \"known_hosts\": sc.getKnownHostsFile(),
+    };
+}
+
+string sub try_connect_no_creds(string cls, string url, *string user, *string kh) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    if (exists user) {
+        sc.setUser(user);
+    }
+    if (exists kh) {
+        sc.setKnownHostsFile(kh);
+    } else {
+        sc.setVerifyHostKey(False);
+    }
+    sc.setUseAgent(True);
+    sc.setClientIdentityFallbackPolicy(SSH2_CLIENT_ID_FALLBACK_AGENT_AND_DEFAULT_KEYS);
+    try {
+        sc.connect(5s);
+        on_exit sc.disconnect();
+        return \"CONNECTED:\" + (sc.getAuthenticatedWith() ?? \"\");
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err + \":\" + ex.desc;
+    }
+}
+
+string sub connect_with_key_file(string cls, string url, string user, string priv, string pub, *string kh) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    sc.setUser(user);
+    sc.setKeys(priv, pub);
+    if (exists kh) {
+        sc.setKnownHostsFile(kh);
+    } else {
+        sc.setVerifyHostKey(False);
+    }
+    sc.connect(5s);
+    on_exit sc.disconnect();
+    return sc.getAuthenticatedWith() ?? \"\";
+}
+
+string sub connect_with_key_data(string cls, string url, string user, binary priv_data, binary pub_data) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    sc.setUser(user);
+    sc.setKeysFromData(priv_data, pub_data);
+    sc.setVerifyHostKey(False);
+    sc.connect(5s);
+    on_exit sc.disconnect();
+    return sc.getAuthenticatedWith() ?? \"\";
+}
+
+string sub try_request_auth_agent(string url, string user, binary priv_data, binary pub_data) {
+    SSH2Client sc(url);
+    sc.setUser(user);
+    sc.setKeysFromData(priv_data, pub_data);
+    sc.setVerifyHostKey(False);
+    sc.connect(5s);
+    SSH2Channel ch = sc.openSessionChannel(5s);
+    string rv = \"ok\";
+    try {
+        ch.requestAuthAgent(5s);
+    } catch (hash<ExceptionInfo> ex) {
+        rv = ex.err;
+    }
+    try { ch.sendEof(2s); } catch () {}
+    try { ch.close(2s); } catch () {}
+    sc.disconnect(2s);
+    return rv;
+}
+
+string sub connect_with_host_key_check(string url, string user, binary priv_data, binary pub_data,
+        *string kh, *int policy) {
+    SSH2Client sc(url);
+    sc.setUser(user);
+    sc.setKeysFromData(priv_data, pub_data);
+    if (exists kh) {
+        sc.setKnownHostsFile(kh);
+    }
+    if (exists policy) {
+        sc.setHostKeyPolicy(policy);
+    }
+    try {
+        sc.connect(5s);
+        on_exit sc.disconnect(2s);
+        return \"ok:\" + (sc.getAuthenticatedWith() ?? \"\");
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err + \":\" + ex.desc;
+    }
+}
+
+string sub connect_conn_host_key(string url, hash<auto> opts) {
+    Ssh2ClientConnection conn({\"name\": \"t\", \"url\": url, \"opts\": opts});
+    try {
+        SSH2Client sc = conn.get();
+        on_exit sc.disconnect(2s);
+        return \"ok:\" + (sc.getAuthenticatedWith() ?? \"\");
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err + \":\" + ex.desc;
+    }
+}
+
+SSH2Client sub make_client(string url) {
+    return new SSH2Client(url);
+}
+
+*string sub get_conn_known_hosts(AbstractSsh2Connection conn) {
+    return conn.get(False).getKnownHostsFile();
+}
+
+string sub connect_lent(SSH2Base sc) {
+    sc.connect(5s);
+    on_exit sc.disconnect();
+    return sc.getAuthenticatedWith() ?? \"\";
+}
+
+string sub try_enable_process_login(string cls, string url) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    try {
+        sc.setProcessLogin(True);
+        return \"ok\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+
+string sub try_allow_static(string cls, string url) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    try {
+        SSH2Base::allowProcessLogin(sc);
+        return \"ok\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+
+string sub try_copy(string cls, string url) {
+    SSH2Base sc = cls == \"SFTPClient\" ? new SFTPClient(url) : new SSH2Client(url);
+    try {
+        auto c = sc.copy();
+        return \"ok\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err;
+    }
+}
+";
+
+class Ssh2SandboxProcessLoginTest inherits QUnit::Test {
+    private {
+        TmpDir tmp("ssh2-sandbox-pl-");
+        string sshd_bin;
+        *int sshd_pid;
+        *int sshd_port;
+        *int agent_pid;
+        string agent_sock;
+        string client_priv;
+        string client_pub;
+        string host_key;
+        string kh_file;
+        string current_user;
+        bool saved_default_pl;
+        *string saved_default_kh;
+        *string saved_auth_sock;
+    }
+
+    constructor() : QUnit::Test("SSH2 sandbox process login isolation", "1.0", \ARGV) {
+        addTestCase("sandboxed client ignores process user, default keys, and known_hosts", \sandboxDefaultsTest());
+        addTestCase("allow-all sandbox never uses process agent; explicit keys work", \allowAllSandboxTest());
+        addTestCase("deny-all host-path policy never touches agent socket or default keys", \denyAllHostPathTest());
+        addTestCase("sandboxed host key verification without auto known_hosts", \hostKeyVerificationTest());
+        addTestCase("host-made lent client keeps process agent login", \lentHostClientTest());
+        addTestCase("post-construction options, agent forwarding, and copy", \postConstructionAndAgentFwdTest());
+        set_return_value(main());
+    }
+
+    private static *string findSshd() {
+        foreach string p in (("/usr/sbin/sshd", "/usr/bin/sshd", "/sbin/sshd")) {
+            if (is_executable(p)) {
+                return p;
+            }
+        }
+        return NOTHING;
+    }
+
+    private static int getFreePort() {
+        Socket s();
+        s.bind("127.0.0.1:0");
+        int p = s.getSocketInfo().port;
+        s.close();
+        return p;
+    }
+
+    globalSetUp() {
+        saved_default_pl = SSH2Base::getDefaultProcessLogin();
+        saved_default_kh = SSH2Base::getDefaultKnownHostsFile();
+        saved_auth_sock = getenv("SSH_AUTH_SOCK");
+        SSH2Base::setDefaultProcessLogin(True);
+        SSH2Base::setDefaultKnownHostsFile(NOTHING);
+        current_user = getusername();
+
+        sshd_bin = findSshd() ?? "";
+        if (!sshd_bin.val() || system("command -v ssh-keygen >/dev/null 2>&1")
+                || system("command -v ssh-agent >/dev/null 2>&1")
+                || system("command -v ssh-add >/dev/null 2>&1")) {
+            return;
+        }
+
+        host_key = tmp.path + "/host_ed25519";
+        client_priv = tmp.path + "/client_ed25519";
+        client_pub = client_priv + ".pub";
+        kh_file = tmp.path + "/known_hosts";
+        string auth_keys = tmp.path + "/authorized_keys";
+        string sshd_cfg = tmp.path + "/sshd_config";
+        string pid_file = tmp.path + "/sshd.pid";
+
+        if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s", host_key))
+                || system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s", client_priv))) {
+            return;
+        }
+        {
+            File f();
+            f.open2(auth_keys, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+            f.write(ReadOnlyFile::readTextFile(client_pub));
+            f.close();
+        }
+
+        # start an isolated ssh-agent with our invented client key
+        agent_sock = tmp.path + "/agent.sock";
+        string out = backquote(sprintf("ssh-agent -s -a %s", agent_sock));
+        *string apid = (out =~ x/SSH_AGENT_PID=([0-9]+)/)[0];
+        if (!apid.val()) {
+            return;
+        }
+        agent_pid = apid.toInt();
+        if (system(sprintf("SSH_AUTH_SOCK=%s ssh-add -q %s 2>/dev/null", agent_sock, client_priv))) {
+            return;
+        }
+        setenv("SSH_AUTH_SOCK", agent_sock);
+
+        # start a loopback sshd on a free port
+        int port = getFreePort();
+        {
+            File f();
+            f.open2(sshd_cfg, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+            f.write(sprintf(
+                "ListenAddress 127.0.0.1\n"
+                "Port %d\n"
+                "HostKey %s\n"
+                "PidFile %s\n"
+                "AuthorizedKeysFile %s\n"
+                "StrictModes no\n"
+                "PubkeyAuthentication yes\n"
+                "PasswordAuthentication no\n"
+                "KbdInteractiveAuthentication no\n"
+                "UsePAM no\n"
+                "PermitRootLogin no\n"
+                "AllowUsers %s\n"
+                "Subsystem sftp internal-sftp\n",
+                port, host_key, pid_file, auth_keys, current_user));
+            f.close();
+        }
+        if (system(sprintf("%s -f %s", sshd_bin, sshd_cfg))) {
+            return;
+        }
+        # wait until sshd is listening (up to 3s)
+        date deadline = now_us() + 3s;
+        while (now_us() < deadline) {
+            if (is_file(pid_file)) {
+                string ptxt = trim(ReadOnlyFile::readTextFile(pid_file));
+                if (ptxt.val()) {
+                    sshd_pid = ptxt.toInt();
+                }
+            }
+            try {
+                Socket probe();
+                probe.connect(sprintf("127.0.0.1:%d", port), 200ms);
+                probe.close();
+                sshd_port = port;
+                break;
+            } catch () {
+                usleep(50ms);
+            }
+        }
+    }
+
+    globalTearDown() {
+        SSH2Base::setDefaultProcessLogin(saved_default_pl);
+        SSH2Base::setDefaultKnownHostsFile(saved_default_kh);
+        if (exists saved_auth_sock) {
+            setenv("SSH_AUTH_SOCK", saved_auth_sock);
+        } else {
+            unsetenv("SSH_AUTH_SOCK");
+        }
+        if (exists sshd_pid) {
+            kill(sshd_pid, SIGTERM);
+            date deadline = now_us() + 2s;
+            while (now_us() < deadline && !kill(sshd_pid, 0)) {
+                usleep(50ms);
+            }
+            if (!kill(sshd_pid, 0)) {
+                kill(sshd_pid, SIGKILL);
+            }
+        }
+        if (exists agent_pid) {
+            kill(agent_pid, SIGTERM);
+        }
+    }
+
+    private Program makeTenant(SandboxManager sm) {
+        Program p(PO_NEW_STYLE);
+        p.loadModule("ssh2");
+        p.loadModule("Ssh2Connections");
+        p.parse(TenantCode, "tenant-ssh2-sandbox-pl");
+        p.setSandboxManager(sm);
+        return p;
+    }
+
+    private SandboxManager allowAllSandbox() {
+        SandboxManager sm();
+        sm.setFilesystemDefaultPolicy(allow: True);
+        sm.setNetworkDefaultPolicy(allow: True);
+        return sm;
+    }
+
+    private SandboxManager denyAllHostFsSandbox() {
+        SandboxManager sm();
+        sm.setFilesystemDefaultPolicy(allow: False);
+        sm.setNetworkDefaultPolicy(allow: True);
+        return sm;
+    }
+
+    sandboxDefaultsTest() {
+        assertTrue(SSH2Base::getDefaultProcessLogin(), "default process_login is True");
+        assertNothing(SSH2Base::getDefaultKnownHostsFile(), "default known_hosts mode is auto");
+
+        # host-created client still gets default process_login, user, and auto known_hosts
+        SSH2Client host_sc("ssh://127.0.0.1:1");
+        assertTrue(host_sc.getProcessLogin(), "host client has process_login=True");
+        assertEq(current_user, host_sc.getUser(), "host client inherits OS user");
+        assertTrue(host_sc.getKnownHostsFile().val(), "host client gets auto known_hosts");
+
+        # allow-all sandboxed client gets NONE of them
+        Program p = makeTenant(allowAllSandbox());
+        foreach string cls in (("SSH2Client", "SFTPClient")) {
+            string url = (cls == "SFTPClient" ? "sftp" : "ssh") + "://127.0.0.1:1";
+            hash<auto> info = p.callFunction("inspect_new", cls, url);
+            assertFalse(info.process_login, cls + ": sandboxed client has process_login=False");
+            assertNothing(info.user, cls + ": sandboxed client has no default OS user");
+            assertFalse(info.keyfile_priv.val(), cls + ": sandboxed client has no default keyfile_priv");
+            assertFalse(info.keyfile_pub.val(), cls + ": sandboxed client has no default keyfile_pub");
+            assertFalse(info.known_hosts.val(), cls + ": sandboxed client has no auto known_hosts");
+        }
+        foreach string cls in (("Ssh2ClientConnection", "SftpConnection")) {
+            string url = (cls == "SftpConnection" ? "sftp" : "ssh") + "://127.0.0.1:1";
+            hash<auto> info = p.callFunction("inspect_conn", cls, url);
+            assertFalse(info.process_login, cls + ": sandboxed connection client has process_login=False");
+            assertNothing(info.user, cls + ": sandboxed connection client has no default OS user");
+            assertFalse(info.known_hosts.val(), cls + ": sandboxed connection client has no auto known_hosts");
+        }
+    }
+
+    allowAllSandboxTest() {
+        if (!exists sshd_port) {
+            testSkip("local loopback sshd not available");
+        }
+        Program p = makeTenant(allowAllSandbox());
+        binary priv_data = ReadOnlyFile::readBinaryFile(client_priv);
+        binary pub_data = ReadOnlyFile::readBinaryFile(client_pub);
+
+        foreach string cls in (("SSH2Client", "SFTPClient")) {
+            string url = sprintf("%s://127.0.0.1:%d", cls == "SFTPClient" ? "sftp" : "ssh", sshd_port);
+
+            # without username: refused before connecting
+            string res_nouser = p.callFunction("try_connect_no_creds", cls, url, NOTHING, NOTHING);
+            assertRegex("^SSH2CLIENT-CONNECT-ERROR:", res_nouser, cls + ": missing user error");
+
+            # with username only (no password/key): agent is NOT used even under allow-all sandbox
+            string res_nocreds = p.callFunction("try_connect_no_creds", cls, url, current_user, NOTHING);
+            assertRegex("^SSH2CLIENT-AUTH-ERROR:.*neither a password nor a key was given", res_nocreds,
+                cls + ": clear auth error without agent");
+
+            # explicit key file allowed by policy works (authenticates via publickey, not agent)
+            assertEq("publickey",
+                p.callFunction("connect_with_key_file", cls, url, current_user, client_priv, client_pub, kh_file),
+                cls + ": explicit key file authenticates via publickey");
+
+            # explicit in-memory key data works (authenticates via publickey, not agent)
+            assertEq("publickey",
+                p.callFunction("connect_with_key_data", cls, url, current_user, priv_data, pub_data),
+                cls + ": in-memory key data authenticates via publickey");
+        }
+    }
+
+    denyAllHostPathTest() {
+        if (!exists sshd_port) {
+            testSkip("local loopback sshd not available");
+        }
+        # bind a counting UNIX domain socket as SSH_AUTH_SOCK to prove it is never even contacted
+        string fake_sock = tmp.path + "/counting-agent.sock";
+        Socket listener();
+        listener.bindUNIX(fake_sock);
+        listener.listen(5);
+        Counter connections();
+        bool stop_listener = False;
+        Queue done();
+        background sub () {
+            on_exit done.push(True);
+            while (!stop_listener) {
+                try {
+                    *Socket c = listener.accept(50ms);
+                    if (c) {
+                        connections.inc();
+                        c.close();
+                    }
+                } catch () {
+                }
+            }
+        }();
+        *string prev_sock = getenv("SSH_AUTH_SOCK");
+        setenv("SSH_AUTH_SOCK", fake_sock);
+        on_exit {
+            if (exists prev_sock) {
+                setenv("SSH_AUTH_SOCK", prev_sock);
+            } else {
+                unsetenv("SSH_AUTH_SOCK");
+            }
+            stop_listener = True;
+            done.get(5s);
+            listener.close();
+        }
+
+        Program p = makeTenant(denyAllHostFsSandbox());
+        string url = sprintf("ssh://127.0.0.1:%d", sshd_port);
+        string res = p.callFunction("try_connect_no_creds", "SSH2Client", url, current_user, NOTHING);
+        assertRegex("^SSH2CLIENT-AUTH-ERROR:.*neither a password nor a key was given", res,
+            "deny-all FS sandbox gets clear auth error");
+        assertEq(0, connections.getCount(), "fake agent socket was never contacted");
+        assertFalse(res.find(fake_sock) >= 0, "error text does not mention agent socket");
+        assertFalse(res.find("id_rsa") >= 0, "error text does not mention default key file");
+
+        # in-memory key still works even under deny-all FS sandbox
+        binary priv_data = ReadOnlyFile::readBinaryFile(client_priv);
+        binary pub_data = ReadOnlyFile::readBinaryFile(client_pub);
+        assertEq("publickey",
+            p.callFunction("connect_with_key_data", "SSH2Client", url, current_user, priv_data, pub_data),
+            "in-memory key works under deny-all FS sandbox");
+    }
+
+    hostKeyVerificationTest() {
+        if (!exists sshd_port) {
+            testSkip("local loopback sshd not available");
+        }
+        Program p = makeTenant(allowAllSandbox());
+        binary priv_data = ReadOnlyFile::readBinaryFile(client_priv);
+        binary pub_data = ReadOnlyFile::readBinaryFile(client_pub);
+        string url = sprintf("ssh://127.0.0.1:%d", sshd_port);
+
+        # 1. With no known_hosts configured (auto ~/.ssh/known_hosts omitted for sandbox), ALL policies fail closed:
+        #    - default persistent TOFU refuses with SSH2-HOSTKEY-ERROR naming setKnownHostsFile()
+        string no_kh_res = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            NOTHING, NOTHING);
+        assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", no_kh_res,
+            "missing known_hosts refuses TOFU and names setKnownHostsFile()");
+
+        #    - SSH2_HOSTKEY_TOFU_SESSION on the client is also refused until setKnownHostsFile("") is called on purpose
+        string tofu_sess_client = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            NOTHING, SSH2_HOSTKEY_TOFU_SESSION);
+        assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", tofu_sess_client,
+            "missing known_hosts refuses TOFU_SESSION on client and names setKnownHostsFile()");
+
+        #    - SSH2_HOSTKEY_TOFU_SESSION as process default is also refused
+        {
+            int saved_policy = SSH2Base::getDefaultHostKeyPolicy();
+            on_exit SSH2Base::setDefaultHostKeyPolicy(saved_policy);
+            SSH2Base::setDefaultHostKeyPolicy(SSH2_HOSTKEY_TOFU_SESSION);
+            string tofu_sess_default = p.callFunction("connect_with_host_key_check", url, current_user, priv_data,
+                pub_data, NOTHING, NOTHING);
+            assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", tofu_sess_default,
+                "missing known_hosts refuses TOFU_SESSION as process default");
+        }
+
+        #    - SSH2_HOSTKEY_TOFU_SESSION as a connection option is also refused
+        string conn_url = sprintf("ssh://%s@127.0.0.1:%d", current_user, sshd_port);
+        string tofu_sess_conn = p.callFunction("connect_conn_host_key", conn_url, {
+            "keyfile": client_priv,
+            "host_key_policy": "tofu-session",
+        });
+        assertRegex("^SSH2-HOSTKEY-ERROR:.*setKnownHostsFile\\(\\)", tofu_sess_conn,
+            "missing known_hosts refuses tofu-session as connection option");
+
+        #    - SSH2_HOSTKEY_REJECT with no known_hosts is also refused
+        string reject_no_kh = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            NOTHING, SSH2_HOSTKEY_REJECT);
+        assertRegex("^SSH2-HOSTKEY-UNKNOWN:", reject_no_kh,
+            "missing known_hosts refuses REJECT with SSH2-HOSTKEY-UNKNOWN");
+
+        #    - Explicitly calling setKnownHostsFile("") (or known_hosts: "") opts into TOFU_SESSION without a file
+        assertEq("ok:publickey", p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            "", SSH2_HOSTKEY_TOFU_SESSION),
+            "TOFU_SESSION accepted after explicit setKnownHostsFile(\"\")");
+        assertEq("ok:publickey", p.callFunction("connect_conn_host_key", conn_url, {
+            "keyfile": client_priv,
+            "host_key_policy": "tofu-session",
+            "known_hosts": "",
+        }), "tofu-session accepted on connection after explicit known_hosts: \"\"");
+
+        #    - Host-owned connection with setProcessLogin(True) restores automatic ~/.ssh/known_hosts for borrower
+        Ssh2ClientConnection host_conn({"name": "host-pl", "url": conn_url});
+        host_conn.setProcessLogin(True);
+        *string restored_kh = p.callFunction("get_conn_known_hosts", host_conn);
+        assertTrue(restored_kh.val() && restored_kh.endsWith("/.ssh/known_hosts"),
+            "host setProcessLogin(True) restores automatic ~/.ssh/known_hosts for lent connection");
+
+        #    - if there is no file to restore, as for a user without a home directory (here the default is disabled
+        #      after the client is made), the session policy is still refused after the host allows the login
+        {
+            on_exit SSH2Base::setDefaultKnownHostsFile(NOTHING);
+            SSH2Client sc = p.callFunction("make_client", conn_url);
+            assertNothing(sc.getKnownHostsFile(), "client of sandboxed code has no known_hosts file");
+            SSH2Base::setDefaultKnownHostsFile("");
+            # the client has the sandbox of its creator, so its own method is refused also when the host calls it
+            assertThrows("PERMISSION-DENIED", \sc.setProcessLogin(), True);
+            SSH2Base::allowProcessLogin(sc);
+            assertTrue(sc.getProcessLogin(), "the host allows the process login for a client of sandboxed code");
+            assertNothing(sc.getKnownHostsFile(), "no known_hosts file to restore");
+            sc.setHostKeyPolicy(SSH2_HOSTKEY_TOFU_SESSION);
+            assertThrows("SSH2-HOSTKEY-ERROR", "setKnownHostsFile\\(\\)", sub () {
+                on_success sc.disconnect();
+                sc.connect(5s);
+            });
+            # an empty path set on purpose allows it
+            sc.setKnownHostsFile("");
+            sc.connect(5s);
+            on_exit sc.disconnect();
+            assertEq("agent", sc.getAuthenticatedWith(), "TOFU_SESSION accepted after setKnownHostsFile(\"\")");
+        }
+
+        # 2. Unknown key under SSH2_HOSTKEY_REJECT with an empty explicit known_hosts file is refused
+        string test_kh = tmp.path + "/sandbox_kh";
+        {
+            File f();
+            f.open2(test_kh, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+            f.close();
+        }
+        string unknown_res = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            test_kh, SSH2_HOSTKEY_REJECT);
+        assertRegex("^SSH2-HOSTKEY-UNKNOWN:", unknown_res, "unknown host key refused under REJECT");
+
+        # 3. TOFU with explicit known_hosts records the key on first connect, and subsequent connect accepts known key
+        assertEq("ok:publickey", p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            test_kh, SSH2_HOSTKEY_TOFU), "TOFU records host key in explicit known_hosts");
+        assertEq("ok:publickey", p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            test_kh, SSH2_HOSTKEY_REJECT), "known host key accepted under REJECT");
+
+        # 4. Changed host key in explicit known_hosts is refused
+        string other_key = tmp.path + "/other_host_ed25519";
+        assertEq(0, system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s", other_key)));
+        string other_pub = trim(ReadOnlyFile::readTextFile(other_key + ".pub"));
+        list<string> parts = other_pub.split(" ");
+        {
+            File f();
+            f.open2(test_kh, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+            f.write(sprintf("[127.0.0.1]:%d %s %s\n", sshd_port, parts[0], parts[1]));
+            f.close();
+        }
+        string changed_res = p.callFunction("connect_with_host_key_check", url, current_user, priv_data, pub_data,
+            test_kh, SSH2_HOSTKEY_TOFU);
+        assertRegex("^SSH2-HOSTKEY-MISMATCH:", changed_res, "changed host key refused");
+    }
+
+    lentHostClientTest() {
+        if (!exists sshd_port) {
+            testSkip("local loopback sshd not available");
+        }
+        Program p = makeTenant(allowAllSandbox());
+        foreach string cls in (("SSH2Client", "SFTPClient")) {
+            string url = sprintf("%s://127.0.0.1:%d", cls == "SFTPClient" ? "sftp" : "ssh", sshd_port);
+            SSH2Base host_sc = cls == "SFTPClient" ? new SFTPClient(url) : new SSH2Client(url);
+            host_sc.setVerifyHostKey(False);
+            assertTrue(host_sc.getProcessLogin(), cls + ": host-made client has process_login=True");
+            assertEq("agent", p.callFunction("connect_lent", host_sc),
+                cls + ": host-made lent client keeps process agent login");
+        }
+    }
+
+    postConstructionAndAgentFwdTest() {
+        Program p = makeTenant(allowAllSandbox());
+        foreach string cls in (("SSH2Client", "SFTPClient")) {
+            string url = (cls == "SFTPClient" ? "sftp" : "ssh") + "://127.0.0.1:1";
+            assertEq("PERMISSION-DENIED", p.callFunction("try_enable_process_login", cls, url),
+                cls + ": setProcessLogin(True) refused");
+            assertEq("PERMISSION-DENIED", p.callFunction("try_allow_static", cls, url),
+                cls + ": allowProcessLogin() refused");
+            assertEq(cls == "SFTPClient" ? "SFTPCLIENT-COPY-ERROR" : "SSH2CLIENT-COPY-ERROR",
+                p.callFunction("try_copy", cls, url), cls + ": copy() refused");
+        }
+        if (exists sshd_port) {
+            binary priv_data = ReadOnlyFile::readBinaryFile(client_priv);
+            binary pub_data = ReadOnlyFile::readBinaryFile(client_pub);
+            string url = sprintf("ssh://127.0.0.1:%d", sshd_port);
+            assertEq("PERMISSION-DENIED",
+                p.callFunction("try_request_auth_agent", url, current_user, priv_data, pub_data),
+                "SSH2Channel::requestAuthAgent() refused when process_login is disabled");
+        }
+    }
+}

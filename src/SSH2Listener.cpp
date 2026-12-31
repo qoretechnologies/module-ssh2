@@ -54,10 +54,10 @@ void SSH2Listener::destructor() {
     }
 }
 
-void SSH2Listener::cancelUnlocked() {
+void SSH2Listener::cancelUnlocked(int timeout_ms) {
     if (listener) {
         parent->listenerDeletedUnlocked(this);
-        libssh2_channel_forward_cancel(listener);
+        parent->releaseUnlocked([this] () { return libssh2_channel_forward_cancel(listener); }, timeout_ms);
         listener = nullptr;
     }
 }

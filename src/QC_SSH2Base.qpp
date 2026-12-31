@@ -108,7 +108,8 @@ SSH2Base::constructor() {
 
     Connects to the remote system; if a connection is already established, then it is disconnected first
 
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
 
     @throw SOCKET-CONNECT-ERROR error establishing socket connection (no listener, port blocked, etc); timeout establishing socket connection
     @throw SSH2CLIENT-CONNECT-ERROR no user name set; ssh2 or libssh2 error
@@ -125,7 +126,8 @@ nothing SSH2Base::connect(timeout timeout = 1m) [dom=NETWORK;flags=NAMED_ARGS] {
     @code{.py} sftpclient.disconnect(); @endcode
 
     @throw SSH2CLIENT-NOT-CONNECTED the client is not connected
-    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds)
+    @param timeout an integer giving a timeout in milliseconds or a relative date/time value (ex: \c 15s for 15 seconds);
+        the server has this time for each of its answers, see @ref ssh2timeouts
  */
 nothing SSH2Base::disconnect(timeout timeout = 1m) [flags=NAMED_ARGS] {
    myself->disconnect(0, timeout, xsink);
@@ -405,9 +407,12 @@ int SSH2Base::getPort() {
 
     By default (i.e. if this method is not called), the local user's <tt>~/.ssh/known_hosts</tt>
     file is used automatically when filesystem access is permitted; call this method only to
-    override that default with a different path.
+    override that default with a different path.  An object that sandboxed code creates (when a
+    @ref Qore::SandboxManager "SandboxManager" is active) gets no file by default: such code sets a
+    path that its sandbox allows, or an empty string to go without a file, unless trusted code lets
+    the object log in as the process user (see @ref allowProcessLogin()).
 
-    @param path the path to the known_hosts file (OpenSSH format)
+    @param path the path to the known_hosts file (OpenSSH format), or an empty string to use no file
 
     @throw SSH2-CONNECTED this method cannot be called when a connection is established
     @throw FILESYSTEM-ACCESS-DENIED the sandbox of the calling code does not allow the file to be read; the path is
@@ -428,7 +433,7 @@ nothing SSH2Base::setKnownHostsFile(string path) [dom=FILESYSTEM;flags=NAMED_ARG
     @return the known hosts file path or \c NOTHING if not set; note that by default this is the
     local user's <tt>~/.ssh/known_hosts</tt> file (resolved at object creation when filesystem
     access is permitted), so this normally returns that path even if @ref setKnownHostsFile() was
-    never called
+    never called; an object that sandboxed code created has no file by default
 
     @since ssh2 2.0
 */
@@ -450,7 +455,8 @@ ssh2client.setVerifyHostKey(True);
     @ref Qore::SSH2::Ssh2HostKeyPolicy::TrustOnFirstUse policy and the local user's <tt>~/.ssh/known_hosts</tt> file (see
     @ref setKnownHostsFile() and @ref setHostKeyPolicy()). If verification is enabled and no
     known_hosts file is configured, the default persistent \c SSH2_HOSTKEY_TOFU policy fails
-    closed with \c SSH2-HOSTKEY-ERROR. Use
+    closed with \c SSH2-HOSTKEY-ERROR; objects that sandboxed code creates have no known_hosts file
+    by default (see @ref setKnownHostsFile()). Use
     @ref Qore::SSH2::Ssh2HostKeyPolicy::TrustOnFirstUseSession "TrustOnFirstUseSession" only when
     session-only trust is explicitly required.
 
@@ -847,7 +853,8 @@ SSH2Base::setDefaultKnownHostsFile("");
     Controls which known_hosts file newly-constructed @ref SSH2Client and @ref SFTPClient objects
     use by default (unless overridden on the object with @ref setKnownHostsFile()):
     - \a path = @ref nothing "NOTHING": use the built-in default (the local OS user's
-      <tt>~/.ssh/known_hosts</tt>, when filesystem access is permitted)
+      <tt>~/.ssh/known_hosts</tt>, for unsandboxed code when filesystem access is permitted; omitted for clients
+      created by sandboxed code unless trusted host code enables process login on the client)
     - \a path = an empty string (\c ""): do not use any implicit known_hosts file; intended for
       embedding applications where the OS user running the process is unrelated to the logical user
       making the connection, so the OS user's <tt>~/.ssh/known_hosts</tt> must not be used. Host
@@ -920,11 +927,12 @@ static *string SSH2Base::getDefaultKnownHostsFile() [flags=CONSTANT] {
 SSH2Base::setDefaultProcessLogin(False);
     @endcode
 
-    With @ref Qore::True "True" (the default), newly-constructed @ref SSH2Client and @ref SFTPClient objects take what
-    is missing in their login from the operating system user running the process, as far as the calling code can access
-    it: the user's name if no user name is given, the user's key files <tt>~/.ssh/id_rsa</tt> and
-    <tt>~/.ssh/id_rsa.pub</tt> if no user name or the user's own name is given, and the user's SSH agent (see
-    @ref setUseAgent()).
+    With @ref Qore::True "True" (the default), newly-constructed @ref SSH2Client and @ref SFTPClient objects created by
+    unsandboxed code take what is missing in their login from the operating system user running the process: the user's
+    name if no user name is given, the user's key files <tt>~/.ssh/id_rsa</tt> and <tt>~/.ssh/id_rsa.pub</tt> if no
+    user name or the user's own name is given, and the user's SSH agent (see @ref setUseAgent()).  Objects created by
+    sandboxed code (when a @ref Qore::SandboxManager "SandboxManager" is active) never inherit the process user's login
+    or auto-resolved <tt>~/.ssh/known_hosts</tt> regardless of the sandbox's filesystem or network policy.
 
     With @ref Qore::False "False", they log in only with the user name, password, keys and
     @ref setClientIdentityProvider() "client identity provider" that they are given: no key file is chosen

@@ -46,7 +46,8 @@ protected:
     SSH2Client* parent;
     int bound_port;
 
-    DLLLOCAL void cancelUnlocked();
+    //! cancels the listener; the server has the given time for its answer
+    DLLLOCAL void cancelUnlocked(int timeout_ms = DEFAULT_TIMEOUT_MS);
 
 public:
     //! creates the listener object; the caller registers it with the parent, with the parent's lock held

@@ -45,7 +45,7 @@ public class SftpClientListDataProvider inherits AbstractDataProvider {
         });
 
         #! Request type
-        const RequestType = SftpClientPathDataType;
+        const RequestType = SftpClientListRequestDataType;
 
         #! Response type
         const ResponseType = new ListDataType("*SftpFileList", SftpClientStatDataProvider::ResponseType, True);
@@ -73,11 +73,12 @@ public class SftpClientListDataProvider inherits AbstractDataProvider {
 
         @return the response to the request
 
-        @throw LIST-ERROR if the path cannot be read
+        @throw SFTPCLIENT-LISTFULL-ERROR if the path cannot be read
+        @throw SFTPCLIENT-LIST-LIMIT if the directory has more than \c max_entries entries
     */
     private auto doRequestImpl(auto req, *hash<auto> request_options) {
         string path = SftpClientDataProvider::getPath(sftp, req.path);
-        return sftp.listFull(path);
+        return sftp.listFull(path, NOTHING, req.max_entries);
     }
 
     #! Returns the description of a successful request message, if any

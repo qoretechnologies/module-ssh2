@@ -122,6 +122,9 @@ class SftpStreamDisconnectTest inherits QUnit::Test {
         addTestCase("put(): the input stream disconnects the client", \putDisconnectTest());
         addTestCase("a disconnect whose close of the transfer's handle is not answered", \unansweredCloseTest());
         addTestCase("an exchange and a poll are refused while a stream runs", \busyTest());
+        addTestCase("get(): other SFTP operations are refused while the output stream runs", \getStreamBusyTest());
+        addTestCase("put(): other SFTP operations are refused while the input stream runs", \putStreamBusyTest());
+        addTestCase("another thread's SFTP operations are refused while a stream runs", \threadStreamBusyTest());
         set_return_value(main());
     }
 
@@ -369,6 +372,177 @@ class SftpStreamDisconnectTest inherits QUnit::Test {
         assertEq(200000, sc.get("/0-200000-a", os));
         assertEq(("SFTP-EXCHANGE-BUSY", "SFTP-EXCHANGE-BUSY"), errs);
         assertEq(binary(content(200000, "a")), os.data, "the transfer goes on after the refusals");
+        checkClient(sc);
+    }
+
+    #! Verifies that other SFTP operations on the client are refused at once with SFTP-EXCHANGE-BUSY while a transfer
+    #! stream callback owns the session, and that isAlive()/isAliveEx() answer without sending a request
+    private assertBusyOperations(SFTPClient sc, string local) {
+        timeout call_timeout = 2s;
+        # enable 0.5s delay on FXP_OPENDIR so any probe sent by isAlive()/isAliveEx() would blow the 500ms budget
+        File slow();
+        slow.open2(state + "/slow", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        slow.write("1\n");
+        slow.close();
+        on_exit unlink(state + "/slow");
+        string req_before = is_file(state + "/requests") ? ReadOnlyFile::readTextFile(state + "/requests") : "";
+        hash<string, code> calls = {
+            "list": sub () { sc.list("/", call_timeout); },
+            "listFull": sub () { sc.listFull("/", call_timeout); },
+            "stat": sub () { sc.stat("/10-10-a", call_timeout); },
+            "lstat": sub () { sc.lstat("/10-10-a", call_timeout); },
+            "statvfs": sub () { sc.statvfs("/", call_timeout); },
+            "removeFile": sub () { sc.removeFile("/10-10-a", call_timeout); },
+            "rename": sub () { sc.rename("/10-10-a", "/10-10-c", call_timeout); },
+            "chmod": sub () { sc.chmod("/10-10-a", 0600, call_timeout); },
+            "chmod-empty": sub () { sc.chmod("", 0600, call_timeout); },
+            "chown": sub () { sc.chown("/10-10-a", 1, 1, call_timeout); },
+            "chown-empty": sub () { sc.chown("", 1, 1, call_timeout); },
+            "mkdir": sub () { sc.mkdir("/new", 0755, call_timeout); },
+            "mkdir-empty": sub () { sc.mkdir("", 0755, call_timeout); },
+            "rmdir": sub () { sc.rmdir("/new", call_timeout); },
+            "rmdir-empty": sub () { sc.rmdir("", call_timeout); },
+            "chdir": sub () { sc.chdir("/", call_timeout); },
+            "symlink": sub () { sc.symlink("/10-10-a", "/link", call_timeout); },
+            "symlink-empty": sub () { sc.symlink("", "/link", call_timeout); },
+            "readlink": sub () { sc.readlink("/link", call_timeout); },
+            "readlink-empty": sub () { sc.readlink("", call_timeout); },
+            "statvfs-empty": sub () { sc.statvfs("", call_timeout); },
+            "getFile": sub () { sc.getFile("/10-10-a", call_timeout); },
+            "getTextFile": sub () { sc.getTextFile("/10-10-a", call_timeout); },
+            "get": sub () { sc.get("/10-10-a", new BinaryOutputStream(), call_timeout); },
+            "retrieveFile": sub () { sc.retrieveFile("/10-10-a", local, call_timeout); },
+            "putFile": sub () { sc.putFile("abc", "/upload-a", 0644, call_timeout); },
+            "put": sub () { sc.put(new BinaryInputStream(<abcd>), "/upload-a", call_timeout); },
+            "transferFile": sub () { sc.transferFile(get_script_path(), "/upload-a", call_timeout); },
+            "connect": sub () { sc.connect(call_timeout); },
+            "listExchangeDirectory": sub () { sc.listExchangeDirectory("/", "openssh-posix", NOTHING, call_timeout); },
+            "startPollGetFile": sub () { sc.startPollGetFile("/10-10-c"); },
+        };
+        date start = now_us();
+        foreach hash<auto> i in (calls.pairIterator()) {
+            assertThrows("SFTP-EXCHANGE-BUSY", i.value, NOTHING, i.key);
+        }
+        hash<SftpExchangeSpec> spec = <SftpExchangeSpec>{
+            "profile": "openssh-posix",
+            "remote_path": "/x",
+            "length": 4,
+            "sha256": <01020304>.toSHA256(),
+            "staging_dir": "/stage",
+            "collision_policy": "replace",
+        };
+        hash<string, hash<SftpExchangeReceipt>> receipts = {
+            "publishVerified": sc.publishVerified(new BinaryInputStream(<01020304>), spec, call_timeout),
+            "acquireVerified": sc.acquireVerified(spec, local, call_timeout),
+        };
+        # whether this build can run the verified exchange is decided independently (compiled and runtime libssh2 both
+        # 1.11.1 or newer, and POSIX rename for openssh-posix), not from the receipt: a capable build reaches the
+        # stream-callback busy guard and fails with SFTP-EXCHANGE-BUSY, while an incapable one refuses the profile
+        # before connecting.  The incapable outcome is checked in full (outcome, error and detail) so that an
+        # SFTP-EXCHANGE-UNSUPPORTED raised for another reason (a bypassed busy guard, a host-key mismatch) is not
+        # mistaken for it.
+        bool capable = SFTPClient::exchangeProfileSupported("openssh-posix");
+        foreach hash<auto> i in (receipts.pairIterator()) {
+            if (capable) {
+                assertEq(("failed", "SFTP-EXCHANGE-BUSY"), (i.value.outcome, i.value.error), i.key);
+            } else {
+                assertEq(("unsupported", "SFTP-EXCHANGE-UNSUPPORTED",
+                          "no qualified commit contract for this profile and policy"),
+                         (i.value.outcome, i.value.error, i.value.detail), i.key);
+            }
+        }
+        assertFalse(is_file(local), "no local file is created by refused retrieveFile or acquireVerified");
+        # isAlive() and isAliveEx() send no request while a stream owns the session
+        assertTrue(sc.isAlive(call_timeout), "isAlive() answers True without waiting");
+        assertTrue(sc.isAliveEx(call_timeout), "isAliveEx() answers True without waiting");
+        date elapsed = now_us() - start;
+        assertTrue(elapsed < 500ms, sprintf("refused calls and alive checks took %y", elapsed));
+        string req_after = is_file(state + "/requests") ? ReadOnlyFile::readTextFile(state + "/requests") : "";
+        assertEq(req_before, req_after, "no SFTP stat/open requests were sent to the server while stream owned session");
+    }
+
+    getStreamBusyTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        string local = state + "/get-busy-local";
+        int calls = 0;
+        CallbackOutputStream os(sub () {
+            if (++calls == 1) {
+                assertBusyOperations(sc, local);
+            }
+        });
+        assertEq(200000, sc.get("/0-200000-a", os, 30s));
+        assertEq(binary(content(200000, "a")), os.data, "get() completes with full data after refusals");
+        checkClient(sc);
+
+        # uncaught SFTP-EXCHANGE-BUSY inside output stream aborts get() immediately, closes its handle cleanly, and
+        # leaves the client usable
+        CallbackOutputStream abort_os(sub () { sc.stat("/10-10-a", 2s); });
+        date start = now_us();
+        assertThrows("SFTP-EXCHANGE-BUSY", "SFTPClient::stat\\(\\)", \sc.get(), ("/0-200000-a", abort_os, 30s));
+        assertTrue(now_us() - start < 1s, "uncaught SFTP-EXCHANGE-BUSY aborts get() without waiting");
+        assertEq(1, abort_os.writes);
+        checkClient(sc);
+    }
+
+    putStreamBusyTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        string local = state + "/put-busy-local";
+        int calls = 0;
+        CallbackInputStream is(100000, sub () {
+            if (++calls == 2) {
+                assertBusyOperations(sc, local);
+            }
+        });
+        assertEq(100000, sc.put(is, "/upload-busy", 30s));
+        checkClient(sc);
+
+        # uncaught SFTP-EXCHANGE-BUSY inside input stream aborts put() immediately, closes its handle cleanly, and
+        # leaves the client usable
+        CallbackInputStream abort_is(100000, sub () { sc.stat("/10-10-a", 2s); });
+        date start = now_us();
+        assertThrows("SFTP-EXCHANGE-BUSY", "SFTPClient::stat\\(\\)", \sc.put(), (abort_is, "/upload-abort", 30s));
+        assertTrue(now_us() - start < 1s, "uncaught SFTP-EXCHANGE-BUSY aborts put() without waiting");
+        assertEq(1, abort_is.reads);
+        checkClient(sc);
+    }
+
+    threadStreamBusyTest() {
+        SFTPClient sc = getClient();
+        on_exit sc.disconnect();
+        string local = state + "/thread-busy-local";
+        Queue in_callback();
+        Queue released();
+        int calls = 0;
+        CallbackOutputStream os(sub () {
+            if (++calls == 1) {
+                in_callback.push(True);
+                assertTrue(released.get(30s));
+            }
+        });
+        *int got;
+        *hash<ExceptionInfo> get_ex;
+        Counter done(1);
+        background sub () {
+            on_exit done.dec();
+            try {
+                got = sc.get("/0-200000-a", os, 30s);
+            } catch (hash<ExceptionInfo> ex) {
+                get_ex = ex;
+            }
+        }();
+        on_exit {
+            released.push(True);
+            done.waitForZero();
+        }
+        assertTrue(in_callback.get(30s));
+        assertBusyOperations(sc, local);
+        released.push(True);
+        done.waitForZero();
+        assertNothing(get_ex, sprintf("transfer failed unexpectedly: %y", get_ex));
+        assertEq(200000, got);
+        assertEq(binary(content(200000, "a")), os.data, "get() completes after cross-thread refusals");
         checkClient(sc);
     }
 }
