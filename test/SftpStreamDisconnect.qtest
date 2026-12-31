@@ -435,11 +435,21 @@ class SftpStreamDisconnectTest inherits QUnit::Test {
             "publishVerified": sc.publishVerified(new BinaryInputStream(<01020304>), spec, call_timeout),
             "acquireVerified": sc.acquireVerified(spec, local, call_timeout),
         };
+        # whether this build can run the verified exchange is decided independently (compiled and runtime libssh2 both
+        # 1.11.1 or newer, and POSIX rename for openssh-posix), not from the receipt: a capable build reaches the
+        # stream-callback busy guard and fails with SFTP-EXCHANGE-BUSY, while an incapable one refuses the profile
+        # before connecting.  The incapable outcome is checked in full (outcome, error and detail) so that an
+        # SFTP-EXCHANGE-UNSUPPORTED raised for another reason (a bypassed busy guard, a host-key mismatch) is not
+        # mistaken for it.
+        bool capable = SFTPClient::exchangeProfileSupported("openssh-posix");
         foreach hash<auto> i in (receipts.pairIterator()) {
-            if (i.value.error == "SFTP-EXCHANGE-UNSUPPORTED") {
-                continue;
+            if (capable) {
+                assertEq(("failed", "SFTP-EXCHANGE-BUSY"), (i.value.outcome, i.value.error), i.key);
+            } else {
+                assertEq(("unsupported", "SFTP-EXCHANGE-UNSUPPORTED",
+                          "no qualified commit contract for this profile and policy"),
+                         (i.value.outcome, i.value.error, i.value.detail), i.key);
             }
-            assertEq(("failed", "SFTP-EXCHANGE-BUSY"), (i.value.outcome, i.value.error), i.key);
         }
         assertFalse(is_file(local), "no local file is created by refused retrieveFile or acquireVerified");
         # isAlive() and isAliveEx() send no request while a stream owns the session
