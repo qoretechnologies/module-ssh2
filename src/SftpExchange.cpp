@@ -70,6 +70,14 @@ bool qualifiedServer(LIBSSH2_SESSION* session, const std::string& profile) {
 }
 }
 
+// Exposed so that callers (and tests) can tell whether this build can run the verified SFTP exchange for a profile
+// without attempting one.  It is the authoritative gate used by the exchange itself (the anonymous-namespace
+// supportedProfile() above): true only when both the compiled and the runtime libssh2 are 1.11.1 or newer and, for
+// the "openssh-posix" profile, POSIX rename is available.
+bool ssh2_sftp_exchange_profile_supported(const std::string& profile) {
+    return supportedProfile(profile);
+}
+
 SFTPClient::ExchangePeerStatus SFTPClient::prepareExchangeUnlocked(const std::string& profile,
         const std::string& pin, int timeout, std::string& fingerprint, ExceptionSink& err) {
     // a client that a stream callback or a poll operation owns is refused first, whatever the profile
