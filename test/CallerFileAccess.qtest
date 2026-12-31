@@ -153,8 +153,10 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
         string keyfile;
         #! an input file
         string input;
-        #! a system file
-        string system_file = "/etc/hostname";
+        #! a directory that cannot be written to, holding the system file (created under the test directory)
+        string system_dir;
+        #! a readable file of the test's own, with no public key file, in a directory that cannot be written to
+        string system_file;
     }
 
     constructor() : QUnit::Test("CallerFileAccess", "1.0", \ARGV) {
@@ -168,6 +170,19 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
             file.write("test\n");
         }
 
+        # a readable file of the test's own standing in for a system file, so the test is portable (macOS has no
+        # /etc/hostname): it exists and can be read but has no public key file, and its parent directory cannot be
+        # written to (like /etc for an ordinary user), so it is refused when it is given as a local_dir
+        system_dir = dir + "/system";
+        mkdir(system_dir);
+        system_file = system_dir + "/file";
+        {
+            File file();
+            file.open2(system_file, O_CREAT | O_WRONLY | O_TRUNC);
+            file.write("test\n");
+        }
+        chmod(system_dir, 0500);
+
         foreach string mode in (keys Modes) {
             string m = mode;
             addTestCase("creation options, " + m, sub () { testCreation(m); });
@@ -179,6 +194,10 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
 
     destructor() {
         if (dir) {
+            # restore write access so the non-writable system directory and its contents can be removed
+            if (system_dir.val()) {
+                chmod(system_dir, 0700);
+            }
             remove_tree(dir);
         }
     }
@@ -226,7 +245,7 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
                             assertEq("ok", rv, "unrestricted " + desc);
                         }
                     } else {
-                        # /etc/hostname has no public key file
+                        # the system file has no public key file
                         assertEq("SSH2-SETKEYS-ERROR", rv, "unrestricted " + desc);
                     }
                 }
@@ -301,7 +320,7 @@ string sub use_connection(AbstractConnection conn, bool provider, *hash<auto> op
                 # any option, also with one that has a functional domain which the code is not restricted from
                 foreach hash<auto> i in (
                     {"nofs": "timeout=1000"}, {"nofs": "proxy=http://127.0.0.1:1,timeout=1000"},
-                    {"nonet": "timeout=1000"}, {"nonet": "ssl_cert_path=/etc/hostname,timeout=1000"},
+                    {"nonet": "timeout=1000"}, {"nonet": "ssl_cert_path=" + system_file + ",timeout=1000"},
                 ) {
                     string loc = sprintf("%s{%s}", url, i.firstValue());
                     assertEq("PERMISSION-DENIED", request(i.firstKey(), loc),

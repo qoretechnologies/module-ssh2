@@ -148,7 +148,7 @@ class SFTPClient : public SSH2Client {
     // are refused while any callback runs, even after a disconnect.
     std::vector<QSftpHelper*> stream_callbacks;
 
-    //! Monotonic counter incremented on every SFTP session init and shutdown (protected by m)
+    //! Monotonic counter raised at each shutdown, and at each start by connect() (protected by m)
     uint64_t sftp_session_gen = 0;
 
     //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed

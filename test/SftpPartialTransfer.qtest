@@ -360,12 +360,12 @@ class SftpPartialTransferTest inherits QUnit::Test {
             assertTrue(exists caught, sprintf("put() must raise after reconnect (fail=%y)", fail));
             assertEq(fail ? "STREAM-READ-FAIL" : "SFTPCLIENT-PUT-ERROR", caught.err,
                 sprintf("expected error code (fail=%y)", fail));
-            assertTrue(caught.desc.contains("failed to remove partial remote file"),
-                sprintf("must note partial file when session changed (fail=%y): %y", fail, caught.desc));
             assertTrue(is_file(root + name),
                 sprintf("completed file from new session must still exist (fail=%y)", fail));
             assertEq(binary("complete"), ReadOnlyFile::readBinaryFile(root + name),
                 sprintf("completed file content must be intact (fail=%y)", fail));
+            assertTrue(caught.desc.contains("failed to remove partial remote file"),
+                sprintf("must note partial file when session changed (fail=%y): %y", fail, caught.desc));
         }
     }
 
