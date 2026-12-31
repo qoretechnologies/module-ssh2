@@ -488,7 +488,7 @@ list<hash<SftpFileInfo>> SFTPClient::listExchangeDirectory(string path, string p
 
     @par Example
     @code{.py} bool capable = SFTPClient::exchangeProfileSupported("openssh-posix"); @endcode
-    @since ssh2 2.4.3
+    @since ssh2 2.5.0
 */
 static bool SFTPClient::exchangeProfileSupported(string profile) [flags=CONSTANT] {
     return ssh2_sftp_exchange_profile_supported(profile->c_str());

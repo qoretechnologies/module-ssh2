@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.5...3.31)
 
-project(qore-ssh2-module VERSION 2.4.3)
+project(qore-ssh2-module VERSION 2.5.0)
 
 include(CheckCXXCompilerFlag)
 include(CheckCXXSymbolExists)
