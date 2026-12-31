@@ -264,7 +264,10 @@ SSH2Channel SSH2Client::openSessionChannel(timeout timeout = 60s) [flags=NAMED_A
     @note The SSH server makes the connection, so it can reach destinations that the calling code could not connect
     to; as with a connection through a proxy, a network sandbox of the calling code must allow the destination as
     well as the SSH server: \a host is resolved locally and every address it resolves to must be allowed; the SSH
-    server then gets these addresses, one after the other until it can connect to one, and not the name
+    server then gets these addresses, one after the other until it can connect to one, and not the name.  Each address
+    is a request of its own, for whose answer the server has the \a timeout.  With a network sandbox, an IPv6 address
+    with a scope (<tt>fe80::1\%eth0</tt>) is not accepted: the scope would be one of the server, and the lookup on
+    the client refuses it with \c QOREADDRINFO-GETINFO-ERROR
 
     @since ssh2 2.0 the destination is checked against the network sandbox of the calling code
  */
@@ -405,6 +408,10 @@ SSH2Channel SSH2Client::scpPut(string remote_path, softint size, softint mode = 
 //! Sends a file to the remote server; the content of the file is read from an @ref InputStream
 /** @par Example:
     @code{.py} ssh2client.scpPut("/tmp/file.txt", inputStream, size, 0644, 2010-12-25, 2010-12-25, 30s); @endcode
+
+    If reading from \a input_stream fails, the stream ends before \a size bytes are read, or writing to the channel
+    fails, this method stops writing, closes the channel without waiting for the server's end-of-transfer status, and
+    raises the error to the caller; a partial file may remain on the remote server.
 
     @param remote_path the path of the file to save on the remote server
     @param input_stream the input stream to read from

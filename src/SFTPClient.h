@@ -62,7 +62,10 @@ private:
     int timeout_ms;
     ExceptionSink* xsink;
 
-    DLLLOCAL int closeIntern();
+    DLLLOCAL int closeIntern(ExceptionSink* close_xsink);
+    DLLLOCAL int closeIntern() {
+        return closeIntern(xsink);
+    }
 
     //! returns true and raises an exception if the server ended the SFTP service, so that no answer can come
     DLLLOCAL bool serverClosedChannel();
@@ -144,6 +147,9 @@ class SFTPClient : public SSH2Client {
     // at once with SFTP-EXCHANGE-BUSY, and isAlive()/isAliveEx() send no request.  An exchange and a poll operation
     // are refused while any callback runs, even after a disconnect.
     std::vector<QSftpHelper*> stream_callbacks;
+
+    //! Monotonic counter incremented on every SFTP session init and shutdown (protected by m)
+    uint64_t sftp_session_gen = 0;
 
     //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed
     SftpPollOperationPriv* poll_op = nullptr;
@@ -232,7 +238,7 @@ protected:
 
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc);
     DLLLOCAL void doSessionErrUnlocked(ExceptionSink* xsink, QoreStringNode* desc, int err,
-            unsigned long serr);
+            unsigned long serr, const char* err_msg = nullptr);
     DLLLOCAL void doShutdown(int timeout_ms, ExceptionSink* xsink = nullptr);
 
     //! returns true if \a link_path is a symbolic link on the server resolving to \a target
@@ -245,6 +251,14 @@ protected:
     */
     DLLLOCAL bool sftpSymlinkResolvesUnlocked(const std::string& link_path, const std::string& target,
             QSftpHelper& qh);
+
+    //! Opens \a file for upload, trying exclusive create first to track whether this call created the file
+    DLLLOCAL bool sftpOpenForUploadUnlocked(QSftpHelper& qh, const std::string& file, int mode,
+            const char* op_label, bool& created_file);
+
+    //! Removes a partial remote file created by this upload call on failure, keeping the first exception in \a xsink
+    DLLLOCAL void sftpCleanupPartialUploadUnlocked(QSftpHelper& qh, const std::string& file, bool created_file,
+            uint64_t upload_session_gen, int timeout_ms, ExceptionSink* xsink);
 
     DLLLOCAL virtual int disconnectUnlocked(bool force, int timeout_ms,
         AbstractDisconnectionHelper* adh = nullptr, ExceptionSink* xsink = nullptr) override;

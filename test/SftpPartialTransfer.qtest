@@ -1,0 +1,429 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+%prepend-module-path "${SCRIPT_DIR}/../build-debug"
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%prepend-module-path "${SCRIPT_DIR}/../qlib"
+
+%requires ssh2 >= 2.2
+
+%try-module process
+%define NoProcess
+%endtry
+
+%requires Util
+%requires FsUtil
+%requires QUnit
+
+%exec-class SftpPartialTransferTest
+
+#! InputStream that emits a fixed number of blocks then raises an exception
+class FailingInputStream inherits InputStream {
+    private {
+        int blocks_before_fail;
+        int block_size;
+        int sent = 0;
+    }
+
+    constructor(int blocks_before_fail, int block_size = 32768) {
+        self.blocks_before_fail = blocks_before_fail;
+        self.block_size = block_size;
+    }
+
+    *binary read(int limit) {
+        if (sent >= blocks_before_fail) {
+            throw "STREAM-READ-FAIL", "source stream failed after partial upload";
+        }
+        ++sent;
+        int n = min(limit, block_size);
+        return binary(strmul("A", n));
+    }
+
+    int peek() {
+        return sent < blocks_before_fail ? ord("A") : -1;
+    }
+}
+
+#! InputStream that returns fewer bytes than the caller declared to scpPut()
+class ShortInputStream inherits InputStream {
+    private {
+        int left;
+    }
+
+    constructor(int total_bytes) {
+        left = total_bytes;
+    }
+
+    *binary read(int limit) {
+        if (!left) {
+            return;
+        }
+        int n = min(limit, left);
+        left -= n;
+        return binary(strmul("B", n));
+    }
+
+    int peek() {
+        return left > 0 ? ord("B") : -1;
+    }
+}
+
+#! InputStream that triggers a disconnect+reconnect+upload callback on its second read
+class ReconnectInputStream inherits InputStream {
+    private {
+        code cb;
+        int reads = 0;
+        bool fail;
+    }
+
+    constructor(code cb, bool fail) {
+        self.cb = cb;
+        self.fail = fail;
+    }
+
+    *binary read(int limit) {
+        if (++reads == 2) {
+            cb();
+            if (fail) {
+                throw "STREAM-READ-FAIL", "after the reconnect";
+            }
+        }
+        return reads > 2 ? NOTHING : binary(strmul("o", 1000));
+    }
+
+    int peek() {
+        return ord("o");
+    }
+}
+
+class SftpPartialTransferTest inherits QUnit::Test {
+    private {
+        TmpDir dir;
+        string root;
+%ifndef NoProcess
+        *Process relay;
+%endif
+        string url;
+        hash<auto> client_opts;
+        *string skip_reason;
+        *string default_known_hosts;
+    }
+
+    constructor() : QUnit::Test("SftpPartialTransfer", "1.0", \ARGV) {
+        dir = new TmpDir("sftp-partial-transfer-");
+        default_known_hosts = SSH2Base::getDefaultKnownHostsFile();
+        SSH2Base::setDefaultKnownHostsFile("");
+        on_exit SSH2Base::setDefaultKnownHostsFile(default_known_hosts);
+
+        addTestCase("SFTP put(): source stream error removes newly created remote file", \sftpPutStreamErrorTest());
+        addTestCase("SFTP put(): server write refusal removes newly created remote file", \sftpPutWriteRefusalTest());
+        addTestCase("SFTP putFile(): server write refusal removes newly created remote file", \sftpPutFileWriteRefusalTest());
+        addTestCase("SFTP put(): failed cleanup keeps first error and notes partial file", \sftpPutRemoveRefusalTest());
+        addTestCase("SFTP put(): pre-existing truncated file is not removed on failure", \sftpPutExistingFileTest());
+        addTestCase("SFTP put(): clean upload and clean overwrite succeed", \sftpPutSuccessTest());
+        addTestCase("SFTP put(): server refusing or ignoring FXF_EXCL works and preserves existing files",
+            \sftpExclServerQuirksTest());
+        addTestCase("SFTP putFile(): killed connection during write preserves write error text",
+            \sftpKilledConnectionErrorTextTest());
+        addTestCase("SFTP put(): reconnect during stream read does not delete file completed on new session",
+            \sftpPutReconnectDoesNotDeleteNewFileTest());
+        addTestCase("SCP scpPut(): source error and short stream stop and close cleanly", \scpPutBrokenTransferTest());
+        set_return_value(main());
+    }
+
+    globalSetUp() {
+%ifdef NoProcess
+        skip_reason = "the process module is not available";
+%else
+        foreach string bin in ("/usr/sbin/sshd", "ssh-keygen", "python3") {
+            if (system("command -v " + bin + " >/dev/null 2>&1")) {
+                skip_reason = sprintf("%s is not available", bin);
+                return;
+            }
+        }
+        string d = dir.path;
+        root = d + "/root";
+        mkdir(root);
+        string script_dir = normalize_dir(get_script_dir());
+        foreach string key in ("hk", "ck") {
+            if (system(sprintf("ssh-keygen -q -t ed25519 -N '' -f %s/%s", d, key))) {
+                throw "TEST-ERROR", "ssh-keygen failed";
+            }
+        }
+        copy_file(d + "/ck.pub", d + "/authorized_keys");
+        File f();
+        f.open2(d + "/sshd_config", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        f.write(sprintf("HostKey %s/hk\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\nLogLevel ERROR\n"
+            "Subsystem sftp %s %s/partial-transfer/sftp_partial_server.py %s\n",
+            d, d, get_python(), script_dir, root));
+        f.close();
+        string fp = (backquote(sprintf("ssh-keygen -l -E sha256 -f %s/hk.pub", d)) =~ x/(SHA256:[^ ]+)/)[0];
+        relay = new Process(get_python(), (script_dir + "/stated-size/sshd_relay.py", "/usr/sbin/sshd",
+            d + "/sshd_config"));
+        string line = "";
+        while (line !~ /\n/) {
+            *string s = relay.readStdout(64, 30s);
+            if (!exists s) {
+                throw "TEST-ERROR", sprintf("sshd_relay failed: %y", relay.readStderr(4096, 0));
+            }
+            line += s;
+        }
+        int port = int(trim(line));
+        url = sprintf("sftp://%s@127.0.0.1:%d", getusername(), port);
+        client_opts = {
+            "keyfile_priv": d + "/ck",
+            "keyfile_pub": d + "/ck.pub",
+            "expected_host_key": fp,
+        };
+%endif
+    }
+
+    globalTearDown() {
+%ifndef NoProcess
+        if (relay) {
+            relay.terminate();
+            relay.wait();
+        }
+%endif
+    }
+
+    private string get_python() {
+        return trim(backquote("command -v python3"));
+    }
+
+    private SFTPClient makeClient() {
+        SFTPClient c(url);
+        c.setKeys(client_opts.keyfile_priv, client_opts.keyfile_pub);
+        c.setExpectedHostKey(client_opts.expected_host_key);
+        c.setUseAgent(False);
+        c.setProcessLogin(False);
+        c.connect(10s);
+        return c;
+    }
+
+    private sftpPutStreamErrorTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+        FailingInputStream fis(2, 32768);
+        assertThrows("STREAM-READ-FAIL", "source stream failed after partial upload",
+            \c.put(), (fis, "/stream-fail.bin", 10s));
+        assertFalse(is_file(root + "/stream-fail.bin"), "partial remote file must be removed after stream read failure");
+    }
+
+    private sftpPutWriteRefusalTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+        # 128 KiB guarantees >= 2 SFTP writes; server refuses write #2
+        BinaryInputStream bis(binary(strmul("W", 131072)));
+        *hash<ExceptionInfo> caught;
+        try {
+            c.put(bis, "/refuse-write-put.bin", 10s);
+        } catch (hash<ExceptionInfo> ex) {
+            caught = ex;
+        }
+        assertTrue(exists caught, "put() must raise on refused write");
+        assertEq("SSH2-ERROR", caught.err);
+        assertFalse(caught.desc.contains("would block"), "refused write must report real SFTP error, not would block");
+        assertFalse(caught.desc.contains("sftp error code 0"), "refused write must not report sftp error code 0");
+        assertFalse(is_file(root + "/refuse-write-put.bin"), "partial remote file must be removed after write refusal");
+    }
+
+    private sftpPutFileWriteRefusalTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+        binary payload = binary(strmul("P", 131072));
+        assertThrows("SSH2-ERROR", \c.putFile(), (payload, "/refuse-write-putfile.bin", 0644, 10s));
+        assertFalse(is_file(root + "/refuse-write-putfile.bin"),
+            "partial remote file must be removed after putFile write refusal");
+
+        # Large (> SSH channel window) putFile() whose 2nd write is refused must fail with the
+        # SFTP protocol error rather than timing out in handle close, and must remove the partial file
+        binary large_payload = binary(strmul("L", 8 * 1024 * 1024));
+        *hash<ExceptionInfo> caught;
+        try {
+            c.putFile(large_payload, "/refuse-write-putfile-8mb.bin", 0644, 3s);
+        } catch (hash<ExceptionInfo> ex) {
+            caught = ex;
+        }
+        assertTrue(exists caught, "8 MiB putFile() must raise on refused write");
+        assertEq("SSH2-ERROR", caught.err, "8 MiB putFile() must report SSH2-ERROR, not timeout");
+        assertFalse(caught.desc.contains("would block"), "8 MiB putFile() must report real SFTP error");
+        assertFalse(caught.desc.contains("sftp error code 0"), "8 MiB putFile() must not report sftp error code 0");
+        assertFalse(is_file(root + "/refuse-write-putfile-8mb.bin"),
+            "partial remote file must be removed after 8 MiB putFile write refusal");
+    }
+
+    private sftpPutRemoveRefusalTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+        FailingInputStream fis(2, 32768);
+        *hash<ExceptionInfo> caught;
+        try {
+            c.put(fis, "/refuse-remove-fail.bin", 10s);
+        } catch (hash<ExceptionInfo> ex) {
+            caught = ex;
+        }
+        assertTrue(exists caught, "put() must raise an exception");
+        assertEq("STREAM-READ-FAIL", caught.err, "original error code must be preserved when cleanup remove fails");
+        assertTrue(caught.desc.contains("source stream failed after partial upload"),
+            "original error description must be preserved");
+        assertTrue(caught.desc.contains("failed to remove partial remote file"),
+            "error description must note that a partial file may remain when cleanup fails");
+        assertTrue(is_file(root + "/refuse-remove-fail.bin"),
+            "partial file remains on server when server refuses remove");
+    }
+
+    private sftpPutExistingFileTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        string path = root + "/existing.bin";
+        File f();
+        f.open2(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+        f.write("original-content");
+        f.close();
+
+        SFTPClient c = makeClient();
+        FailingInputStream fis(1, 32768);
+        assertThrows("STREAM-READ-FAIL", "source stream failed after partial upload",
+            \c.put(), (fis, "/existing.bin", 10s));
+        assertTrue(is_file(path), "pre-existing file opened with truncation must not be unlinked on failure");
+    }
+
+    private sftpPutSuccessTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+        binary d1 = binary("hello-world-new-file");
+        int n1 = c.put(new BinaryInputStream(d1), "/clean.bin", 10s);
+        assertEq(d1.size(), n1);
+        assertEq(d1, ReadOnlyFile::readBinaryFile(root + "/clean.bin"));
+
+        binary d2 = binary("overwritten-content");
+        int n2 = c.put(new BinaryInputStream(d2), "/clean.bin", 10s);
+        assertEq(d2.size(), n2);
+        assertEq(d2, ReadOnlyFile::readBinaryFile(root + "/clean.bin"));
+
+        # Verify exact transfer across the 256 KiB chunk boundary for putFile(), put(), and transferFile()
+        foreach int sz in (262143, 262144, 262145, 524289) {
+            binary data = binary(strmul("0123456789abcdef", sz / 16) + substr("0123456789abcdef", 0, sz % 16));
+            string pf = sprintf("/chunk-pf-%d.bin", sz);
+            assertEq(sz, c.putFile(data, pf, 0644, 10s), sprintf("putFile size %d", sz));
+            assertEq(data, ReadOnlyFile::readBinaryFile(root + pf), sprintf("putFile content %d", sz));
+
+            string ps = sprintf("/chunk-ps-%d.bin", sz);
+            assertEq(sz, c.put(new BinaryInputStream(data), ps, 10s), sprintf("put size %d", sz));
+            assertEq(data, ReadOnlyFile::readBinaryFile(root + ps), sprintf("put content %d", sz));
+        }
+        string local_src = dir.path + "/transfer-262145.bin";
+        binary tdata = binary(strmul("T", 262145));
+        {
+            File tf();
+            tf.open2(local_src, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+            tf.write(tdata);
+            tf.close();
+        }
+        assertEq(tdata.size(), c.transferFile(local_src, "/chunk-tf-262145.bin", 10s, 0644));
+        assertEq(tdata, ReadOnlyFile::readBinaryFile(root + "/chunk-tf-262145.bin"));
+    }
+
+    private sftpKilledConnectionErrorTextTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+        binary payload = binary(strmul("K", 512 * 1024));
+        *hash<ExceptionInfo> caught;
+        try {
+            c.putFile(payload, "/kill-write-conn.bin", 0644, 5s);
+        } catch (hash<ExceptionInfo> ex) {
+            caught = ex;
+        }
+        assertTrue(exists caught, "killed connection during write must raise an exception");
+        assertFalse(caught.desc.contains("FXP_CLOSE"),
+            sprintf("write error text must come from the failed write, not handle close: %y", caught.desc));
+    }
+
+    private sftpPutReconnectDoesNotDeleteNewFileTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        foreach bool fail in (False, True) {
+            SFTPClient c = makeClient();
+            string name = sprintf("/reconnect-%y.bin", fail);
+            ReconnectInputStream is(sub () {
+                c.disconnect();
+                c.putFile(binary("complete"), name, 0644, 10s);
+            }, fail);
+            *hash<ExceptionInfo> caught;
+            try {
+                c.put(is, name, 10s);
+            } catch (hash<ExceptionInfo> ex) {
+                caught = ex;
+            }
+            assertTrue(exists caught, sprintf("put() must raise after reconnect (fail=%y)", fail));
+            assertEq(fail ? "STREAM-READ-FAIL" : "SFTPCLIENT-PUT-ERROR", caught.err,
+                sprintf("expected error code (fail=%y)", fail));
+            assertTrue(caught.desc.contains("failed to remove partial remote file"),
+                sprintf("must note partial file when session changed (fail=%y): %y", fail, caught.desc));
+            assertTrue(is_file(root + name),
+                sprintf("completed file from new session must still exist (fail=%y)", fail));
+            assertEq(binary("complete"), ReadOnlyFile::readBinaryFile(root + name),
+                sprintf("completed file content must be intact (fail=%y)", fail));
+        }
+    }
+
+    private sftpExclServerQuirksTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        SFTPClient c = makeClient();
+
+        # 1. Server refuses FXF_EXCL with FX_OP_UNSUPPORTED: new file and existing file overwrite both succeed
+        binary d1 = binary("new-file-no-excl");
+        assertEq(d1.size(), c.putFile(d1, "/refuse-excl-file.bin", 0644, 10s));
+        assertEq(d1, ReadOnlyFile::readBinaryFile(root + "/refuse-excl-file.bin"));
+        binary d2 = binary("short");
+        assertEq(d2.size(), c.putFile(d2, "/refuse-excl-file.bin", 0644, 10s));
+        assertEq(d2, ReadOnlyFile::readBinaryFile(root + "/refuse-excl-file.bin"));
+
+        # 2. Server ignores FXF_EXCL:
+        # (a) new file upload succeeds
+        binary long_data = binary(strmul("L", 100));
+        assertEq(100, c.putFile(long_data, "/ignore-excl-file.bin", 0644, 10s));
+        assertEq(long_data, ReadOnlyFile::readBinaryFile(root + "/ignore-excl-file.bin"));
+        # (b) shorter overwrite (3 bytes over 100 bytes) truncates cleanly to 3 bytes
+        binary short_data = binary("abc");
+        assertEq(3, c.putFile(short_data, "/ignore-excl-file.bin", 0644, 10s));
+        assertEq(short_data, ReadOnlyFile::readBinaryFile(root + "/ignore-excl-file.bin"));
+        # (c) failed upload over existing file does NOT delete the pre-existing file
+        FailingInputStream fis(1, 32768);
+        assertThrows("STREAM-READ-FAIL", "source stream failed after partial upload",
+            \c.put(), (fis, "/ignore-excl-file.bin", 10s));
+        assertTrue(is_file(root + "/ignore-excl-file.bin"),
+            "pre-existing file on server ignoring FXF_EXCL must not be deleted on failed upload");
+    }
+
+    private scpPutBrokenTransferTest() {
+        if (skip_reason) { testSkip(skip_reason); }
+        if (system("command -v scp >/dev/null 2>&1")) {
+            testSkip("scp binary not available");
+        }
+        SSH2Client sc(replace(url, "sftp://", "ssh2://"));
+        sc.setKeys(client_opts.keyfile_priv, client_opts.keyfile_pub);
+        sc.setExpectedHostKey(client_opts.expected_host_key);
+        sc.setUseAgent(False);
+        sc.setProcessLogin(False);
+        sc.connect(10s);
+
+        # 1. Source stream error: must raise STREAM-READ-FAIL (not mask with sendEof)
+        string p1 = root + "/scp-fail.bin";
+        assertThrows("STREAM-READ-FAIL", "source stream failed after partial upload",
+            \sc.scpPut(), (p1, new FailingInputStream(1, 4096), 16384, 0644, NOTHING, NOTHING, 10s));
+
+        # 2. Short stream: must raise SSH2CLIENT-SCPPUT-ERROR ("Unexpected end of stream")
+        string p2 = root + "/scp-short.bin";
+        assertThrows("SSH2CLIENT-SCPPUT-ERROR", "Unexpected end of stream",
+            \sc.scpPut(), (p2, new ShortInputStream(100), 16384, 0644, NOTHING, NOTHING, 10s));
+
+        # 3. Clean complete transfer still succeeds
+        string p3 = root + "/scp-ok.bin";
+        binary ok = binary("complete-scp-payload");
+        sc.scpPut(p3, new BinaryInputStream(ok), ok.size(), 0644, NOTHING, NOTHING, 10s);
+        assertEq(ok, ReadOnlyFile::readBinaryFile(p3));
+    }
+}
