@@ -4,6 +4,12 @@
 
     @tableofcontents
 
+    @section ssh2v250 ssh2 Module Version 2.5.0
+    - added @ref Qore::SSH2::SFTPClient::exchangeProfileSupported() "SFTPClient::exchangeProfileSupported()" so that
+      callers can tell whether a build can run the verified SFTP exchange for an endpoint profile without attempting
+      one (the compiled and runtime \c libssh2 must be 1.11.1 or newer, and the \c "openssh-posix" profile also needs
+      POSIX rename)
+
     @section ssh2v242 ssh2 Module Version 2.4.2
     - @ref Qore::SSH2::SSH2Client::openDirectTcpipChannel() "SSH2Client::openDirectTcpipChannel()" gives the SSH server
       the checked addresses of the destination if the calling code has a network sandbox, and not its name.

@@ -45,6 +45,9 @@
 DLLLOCAL QoreClass* initSFTPClientClass(QoreNamespace& ns);
 DLLLOCAL extern qore_classid_t CID_SFTP_CLIENT;
 
+//! Returns true if this build can run the verified SFTP exchange for the given endpoint profile
+DLLLOCAL bool ssh2_sftp_exchange_profile_supported(const std::string& profile);
+
 // the mask for user/group/other permissions
 #define SFTP_UGOMASK ((unsigned long)(LIBSSH2_SFTP_S_IRWXU | LIBSSH2_SFTP_S_IRWXG | LIBSSH2_SFTP_S_IRWXO))
 
@@ -148,7 +151,7 @@ class SFTPClient : public SSH2Client {
     // are refused while any callback runs, even after a disconnect.
     std::vector<QSftpHelper*> stream_callbacks;
 
-    //! Monotonic counter incremented on every SFTP session init and shutdown (protected by m)
+    //! Monotonic counter raised at each shutdown, and at each start by connect() (protected by m)
     uint64_t sftp_session_gen = 0;
 
     //! the poll operation that uses the session, if any; it releases what it has of the session before it is freed
